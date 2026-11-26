@@ -1,0 +1,864 @@
+note omega-seats src/wayland_comp.om: pure-Omega headless multi-seat Wayland compositor
+note Each seat gets its own AF_UNIX socket $XDG_RUNTIME_DIR/agent-<slot> (WAYLAND_DISPLAY=agent-<slot>),
+note SO_PEERCRED UID verification, isolated wl_seat/wl_pointer/wl_keyboard/wl_output/xdg_wm_base,
+note and file-backed omega_seat_shm_v1 framebuffer sharing.
+
+fn wl_next_serial slot ulong to ulong
+s = add get s_wl_serial slot ulong 1
+put s_wl_serial slot s
+ret s
+end
+
+fn wl_now_ms to ulong
+ns = monons
+if lt ns long 0
+ret ulong 0
+end
+ret and div ulong ns ulong 1000000 ulong 0xffffffff
+end
+
+note Create per-seat Wayland listening socket at <g_rt_dir>/agent-<slot> (mode 0600)
+fn wl_seat_listen slot ulong to bool
+tp_reset
+tp_rt_dir
+tp_str t_slash
+tp_str t_agent_pfx
+tp_u64 slot
+plen = get tmp_path_len 0
+if gt plen ulong 106
+ret false
+end
+note Remove stale socket path if present
+ul = unlink tmp_path ulong 0 plen
+salen = build_unix_sa_from_tp
+if eq salen ulong 0
+ret false
+end
+fd = socknew int 1 int 524289 int 0
+if lt fd long 0
+ret false
+end
+br = bind int fd tmp_sa ulong 0 salen
+if ne br long 0
+cl = fclose int fd
+ret false
+end
+cm = chmod tmp_path ulong 0 plen int 384
+lr = listen int fd int 16
+if ne lr long 0
+cl2 = fclose int fd
+ul2 = unlink tmp_path ulong 0 plen
+ret false
+end
+base = mul slot SEAT_PATH_STRIDE
+i = ulong 0
+while lt i plen bound 128
+put s_wl_sock_path add base i get tmp_path i
+i = add i ulong 1
+end
+put s_wl_sock_len slot plen
+put s_wl_lfd slot int fd
+put s_wl_serial slot ulong 1
+put s_wl_clients_cnt slot ulong 0
+ret true
+end
+
+note Disconnect a single Wayland client slot cleanly
+fn wl_client_drop c ulong to void
+if eq get wc_active c ulong 0
+ret
+end
+fd = get wc_fd c
+if ge fd int 0
+cl = fclose fd
+end
+seat = get wc_seat c
+if lt seat MAX_SEATS
+cnt = get s_wl_clients_cnt seat
+if gt cnt ulong 0
+put s_wl_clients_cnt seat sub cnt ulong 1
+end
+end
+put wc_active c ulong 0
+put wc_fd c int -1
+put wc_rx_len c ulong 0
+put wc_ptr_id c uint 0
+put wc_kbd_id c uint 0
+put wc_surf_id c uint 0
+put wc_xdg_surf_id c uint 0
+put wc_xdg_top_id c uint 0
+put wc_entered c ulong 0
+put wc_configured c ulong 0
+end
+
+note Destroy a Wayland seat listener and drop all clients attached to that seat
+fn wl_seat_close slot ulong to void
+for c ulong 32
+if ne get wc_active c ulong 0
+if eq get wc_seat c slot
+wl_client_drop c
+end
+end
+end
+lfd = get s_wl_lfd slot
+if ge lfd int 0
+cl = fclose lfd
+put s_wl_lfd slot int -1
+end
+plen = get s_wl_sock_len slot
+if gt plen ulong 0
+base = mul slot SEAT_PATH_STRIDE
+i = ulong 0
+while lt i plen bound 128
+put tmp_path i get s_wl_sock_path add base i
+i = add i ulong 1
+end
+ul = unlink tmp_path ulong 0 plen
+put s_wl_sock_len slot ulong 0
+end
+end
+
+fn cred_u32 off ulong to ulong
+b0 = ulong get tmp_cred off
+b1 = shl ulong get tmp_cred add off ulong 1 ulong 8
+b2 = shl ulong get tmp_cred add off ulong 2 ulong 16
+b3 = shl ulong get tmp_cred add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+note Accept a new Wayland client on seat `slot` with SO_PEERCRED UID verification
+fn wl_seat_accept slot ulong to void
+lfd = get s_wl_lfd slot
+if lt lfd int 0
+ret
+end
+cfd = accept lfd int 524288
+if lt cfd long 0
+ret
+end
+note Verify SO_PEERCRED: refuse clients from a different UID!
+pc = peercred int cfd tmp_cred ulong 0 ulong 12
+if ne pc long 0
+cl = fclose int cfd
+ret
+end
+ppid = cred_u32 ulong 0
+puid = cred_u32 ulong 4
+if ne puid ulong geteuid
+put g_auth_denials 0 add get g_auth_denials 0 ulong 1
+cl2 = fclose int cfd
+ret
+end
+note Find free client slot
+cs = MAX_WL_CLIENTS
+for i ulong 32
+if eq get wc_active i ulong 0
+cs = i
+break
+end
+end
+if ge cs MAX_WL_CLIENTS
+cl3 = fclose int cfd
+ret
+end
+put wc_active cs ulong 1
+put wc_seat cs slot
+put wc_fd cs int cfd
+put wc_pid cs ppid
+put wc_uid cs puid
+put wc_rx_len cs ulong 0
+put wc_ptr_id cs uint 0
+put wc_kbd_id cs uint 0
+put wc_surf_id cs uint 0
+put wc_xdg_surf_id cs uint 0
+put wc_xdg_top_id cs uint 0
+put wc_entered cs ulong 0
+put wc_configured cs ulong 0
+wlo_clear cs
+put s_wl_clients_cnt slot add get s_wl_clients_cnt slot ulong 1
+end
+
+note Emit pointer + keyboard enter events if client has bound pointer/keyboard and created a surface
+fn wl_maybe_enter c ulong to void
+if ne get wc_entered c ulong 0
+ret
+end
+sid = get wc_surf_id c
+if eq sid uint 0
+ret
+end
+fd = get wc_fd c
+seat = get wc_seat c
+pid = get wc_ptr_id c
+kid = get wc_kbd_id c
+if ne pid uint 0
+ser = wl_next_serial seat
+wlm_begin ulong pid ulong 0
+wlm_u32 ser
+wlm_u32 ulong sid
+wlm_u32 shl get s_ptr_x seat ulong 8
+wlm_u32 shl get s_ptr_y seat ulong 8
+ok1 = wlm_send fd
+wlm_begin ulong pid ulong 5
+ok2 = wlm_send fd
+put wc_entered c ulong 1
+end
+if ne kid uint 0
+ser2 = wl_next_serial seat
+wlm_begin ulong kid ulong 1
+wlm_u32 ser2
+wlm_u32 ulong sid
+wlm_empty_arr
+ok3 = wlm_send fd
+ser3 = wl_next_serial seat
+wlm_begin ulong kid ulong 4
+wlm_u32 ser3
+wlm_u32 get s_key_mods seat
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+ok4 = wlm_send fd
+put wc_entered c ulong 1
+end
+end
+
+note Emit wl_output geometry, mode, scale, done for seat `seat`
+fn wl_send_output_events fd int seat ulong oid ulong to void
+wlm_begin oid ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 340
+wlm_u32 ulong 190
+wlm_u32 ulong 0
+wlm_str t_om_make
+wlm_str t_om_model
+wlm_u32 ulong 0
+ok1 = wlm_send fd
+
+wlm_begin oid ulong 1
+wlm_u32 ulong 3
+wlm_u32 get s_width seat
+wlm_u32 get s_height seat
+wlm_u32 ulong 60000
+ok2 = wlm_send fd
+
+wlm_begin oid ulong 3
+wlm_u32 ulong 1
+ok3 = wlm_send fd
+
+wlm_begin oid ulong 2
+ok4 = wlm_send fd
+end
+
+note Emit wl_seat capabilities (POINTER|KEYBOARD=3) and name ("agent-<seat>")
+fn wl_send_seat_events fd int seat ulong oid ulong to void
+wlm_begin oid ulong 0
+wlm_u32 ulong 3
+ok1 = wlm_send fd
+tp_reset
+tp_str t_agent_pfx
+tp_u64 seat
+wlm_begin oid ulong 1
+wlm_str_tp
+ok2 = wlm_send fd
+end
+
+note Emit omega_seat_shm_v1.fb_info(path, w, h, stride, format=0)
+fn wl_send_omega_shm_info fd int seat ulong oid ulong to void
+plen = get s_fb_path_len seat
+pbase = mul seat SEAT_PATH_STRIDE
+put tmp_path_len 0 plen
+i = ulong 0
+while lt i plen bound 128
+put tmp_path i get s_fb_paths add pbase i
+i = add i ulong 1
+end
+w = get s_width seat
+h = get s_height seat
+wlm_begin oid ulong 0
+wlm_str_tp
+wlm_u32 w
+wlm_u32 h
+wlm_u32 mul w ulong 4
+wlm_u32 ulong 0
+ok = wlm_send fd
+end
+
+note Handle wl_registry.bind(name: u32, interface: string, version: u32, new_id: u32)
+fn wl_handle_bind c ulong off ulong mlen ulong to void
+if lt mlen ulong 24
+wl_emit_error get wc_fd c ulong 1 ulong 1 t_wl_bad_msg
+ret
+end
+gname = wlr_u32 c add off ulong 8
+slen = wlr_u32 c add off ulong 12
+spad = pad4 slen
+id_off = add add ulong 16 spad ulong 4
+if gt add id_off ulong 4 mlen
+wl_emit_error get wc_fd c ulong 1 ulong 1 t_wl_bad_msg
+ret
+end
+nid = wlr_u32 c add off id_off
+fd = get wc_fd c
+seat = get wc_seat c
+if eq gname ulong 1
+ok = wlo_set c uint nid WLO_COMPOSITOR
+ret
+end
+if eq gname ulong 2
+ok2 = wlo_set c uint nid WLO_SHM
+wlm_begin nid ulong 0
+wlm_u32 ulong 0
+s1 = wlm_send fd
+wlm_begin nid ulong 0
+wlm_u32 ulong 1
+s2 = wlm_send fd
+ret
+end
+if eq gname ulong 3
+ok3 = wlo_set c uint nid WLO_OUTPUT
+wl_send_output_events fd seat nid
+ret
+end
+if eq gname ulong 4
+ok4 = wlo_set c uint nid WLO_SEAT
+wl_send_seat_events fd seat nid
+ret
+end
+if eq gname ulong 5
+ok5 = wlo_set c uint nid WLO_XDG_WM
+ret
+end
+if eq gname ulong 6
+ok6 = wlo_set c uint nid WLO_OMEGA_SHM
+wl_send_omega_shm_info fd seat nid
+ret
+end
+wl_emit_error fd ulong 1 ulong 0 t_wl_bad_msg
+end
+
+fn wl_handle_set_title c ulong seat ulong off ulong mlen ulong to void
+if lt mlen ulong 12
+ret
+end
+tlen = wlr_u32 c add off ulong 8
+if le tlen ulong 1
+ret
+end
+cp = sub tlen ulong 1
+if gt cp ulong 120
+cp = ulong 120
+end
+rbase = add mul c ulong 4096 add off ulong 12
+tbase = mul seat SEAT_TITLE_STRIDE
+j = ulong 0
+while lt j cp bound 120
+ch = get wc_rx_buf add rbase j
+put s_titles add tbase j ch
+j = add j ulong 1
+end
+put s_title_len seat cp
+end
+
+fn wl_handle_surf_commit c ulong seat ulong fd int to void
+put s_frames seat add get s_frames seat ulong 1
+if eq get wc_configured c ulong 0
+xs = get wc_xdg_surf_id c
+xt = get wc_xdg_top_id c
+if ne xs uint 0
+if ne xt uint 0
+wlm_begin ulong xt ulong 0
+wlm_u32 get s_width seat
+wlm_u32 get s_height seat
+wlm_empty_arr
+ok6 = wlm_send fd
+end
+ser = wl_next_serial seat
+wlm_begin ulong xs ulong 0
+wlm_u32 ser
+ok7 = wlm_send fd
+put wc_configured c ulong 1
+end
+end
+wl_maybe_enter c
+end
+
+note Dispatch one complete Wayland message at wc_rx_buf[c*4096 + off .. + mlen)
+fn wl_dispatch_msg c ulong off ulong oid ulong op ulong mlen ulong to void
+fd = get wc_fd c
+seat = get wc_seat c
+kind = wlo_kind c uint oid
+if eq kind WLO_NONE
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+ret
+end
+note wl_display (1)
+if eq kind WLO_DISPLAY
+if eq op ulong 0
+if ge mlen ulong 12
+cb = wlr_u32 c add off ulong 8
+ser = wl_next_serial seat
+wl_emit_callback_done fd cb ser
+wl_emit_delete_id fd cb
+end
+ret
+end
+if eq op ulong 1
+if ge mlen ulong 12
+reg = wlr_u32 c add off ulong 8
+ok = wlo_set c uint reg WLO_REGISTRY
+wl_emit_global fd reg ulong 1 t_wl_comp ulong 4
+wl_emit_global fd reg ulong 2 t_wl_shm ulong 1
+wl_emit_global fd reg ulong 3 t_wl_out ulong 2
+wl_emit_global fd reg ulong 4 t_wl_seat ulong 5
+wl_emit_global fd reg ulong 5 t_xdg_wm ulong 2
+wl_emit_global fd reg ulong 6 t_om_shm ulong 1
+end
+ret
+end
+ret
+end
+note wl_registry (2)
+if eq kind WLO_REGISTRY
+if eq op ulong 0
+wl_handle_bind c off mlen
+end
+ret
+end
+note wl_compositor (3)
+if eq kind WLO_COMPOSITOR
+if eq op ulong 0
+if ge mlen ulong 12
+sid = wlr_u32 c add off ulong 8
+ok2 = wlo_set c uint sid WLO_SURFACE
+put wc_surf_id c uint sid
+wl_maybe_enter c
+end
+ret
+end
+if eq op ulong 1
+if ge mlen ulong 12
+rid = wlr_u32 c add off ulong 8
+ok3 = wlo_set c uint rid WLO_REGION
+end
+ret
+end
+ret
+end
+note wl_seat (6)
+if eq kind WLO_SEAT
+if eq op ulong 0
+if ge mlen ulong 12
+pid = wlr_u32 c add off ulong 8
+ok4 = wlo_set c uint pid WLO_POINTER
+put wc_ptr_id c uint pid
+wl_maybe_enter c
+end
+ret
+end
+if eq op ulong 1
+if ge mlen ulong 12
+kid = wlr_u32 c add off ulong 8
+ok5 = wlo_set c uint kid WLO_KEYBOARD
+put wc_kbd_id c uint kid
+wl_maybe_enter c
+end
+ret
+end
+if eq op ulong 3
+wlo_del c uint oid
+end
+ret
+end
+note wl_surface (9)
+if eq kind WLO_SURFACE
+if eq op ulong 0
+wlo_del c uint oid
+if eq get wc_surf_id c uint oid
+put wc_surf_id c uint 0
+end
+ret
+end
+if eq op ulong 3
+if ge mlen ulong 12
+fcb = wlr_u32 c add off ulong 8
+wl_emit_callback_done fd fcb wl_now_ms
+wl_emit_delete_id fd fcb
+end
+ret
+end
+if eq op ulong 6
+wl_handle_surf_commit c seat fd
+ret
+end
+ret
+end
+note xdg_wm_base (11)
+if eq kind WLO_XDG_WM
+if eq op ulong 2
+if ge mlen ulong 16
+xsid = wlr_u32 c add off ulong 8
+ok8 = wlo_set c uint xsid WLO_XDG_SURF
+put wc_xdg_surf_id c uint xsid
+end
+ret
+end
+ret
+end
+note xdg_surface (12)
+if eq kind WLO_XDG_SURF
+if eq op ulong 1
+if ge mlen ulong 12
+xtid = wlr_u32 c add off ulong 8
+ok9 = wlo_set c uint xtid WLO_XDG_TOP
+put wc_xdg_top_id c uint xtid
+end
+ret
+end
+ret
+end
+note xdg_toplevel (13): op 2 = set_title(string)
+if eq kind WLO_XDG_TOP
+if eq op ulong 2
+wl_handle_set_title c seat off mlen
+ret
+end
+ret
+end
+note omega_seat_shm_v1 (14): op 0 = commit_rect(x, y, w, h)
+if eq kind WLO_OMEGA_SHM
+if eq op ulong 0
+put s_frames seat add get s_frames seat ulong 1
+end
+ret
+end
+end
+
+fn wl_rx_compact c ulong pos ulong tot ulong to void
+rem_len = sub tot pos
+base = mul c ulong 4096
+if gt rem_len ulong 0
+i = ulong 0
+while lt i rem_len bound 4096
+ch = get wc_rx_buf add base add pos i
+put wc_rx_buf add base i ch
+i = add i ulong 1
+end
+end
+put wc_rx_len c rem_len
+end
+
+fn wl_mlen_bad mlen ulong to bool
+if lt mlen ulong 8
+ret true
+end
+if gt mlen ulong 4096
+ret true
+end
+ret ne and mlen ulong 3 ulong 0
+end
+
+note Read available bytes from Wayland client c and dispatch all complete messages
+fn wl_client_read c ulong to void
+fd = get wc_fd c
+cur = get wc_rx_len c
+if ge cur ulong 4000
+wl_client_drop c
+ret
+end
+k = recv fd wc_rx_buf add mul c ulong 4096 cur sub ulong 4096 cur int 0
+if le k long 0
+wl_client_drop c
+ret
+end
+tot = add cur ulong k
+pos = ulong 0
+while le add pos ulong 8 tot bound 256
+oid = wlr_u32 c pos
+hdr = wlr_u32 c add pos ulong 4
+mlen = shr hdr ulong 16
+if wl_mlen_bad mlen
+wl_emit_error fd oid ulong 1 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+if gt add pos mlen tot
+break
+end
+wl_dispatch_msg c pos oid and hdr ulong 0xffff mlen
+if eq get wc_active c ulong 0
+ret
+end
+pos = add pos mlen
+end
+wl_rx_compact c pos tot
+end
+
+note Inject pointer motion ONLY into clients bound to `seat` (clamped to display bounds, ZERO cross-seat bleed!)
+fn wl_seat_inject_move seat ulong x ulong y ulong to void
+cx = x
+cy = y
+w = get s_width seat
+h = get s_height seat
+if and gt w ulong 0 ge cx w
+cx = sub w ulong 1
+end
+if and gt h ulong 0 ge cy h
+cy = sub h ulong 1
+end
+put s_ptr_x seat cx
+put s_ptr_y seat cy
+put s_events seat add get s_events seat ulong 1
+tnow = wl_now_ms
+for c ulong 32
+if ne get wc_active c ulong 0
+if eq get wc_seat c seat
+pid = get wc_ptr_id c
+if ne pid uint 0
+fd = get wc_fd c
+wlm_begin ulong pid ulong 2
+wlm_u32 tnow
+wlm_u32 shl cx ulong 8
+wlm_u32 shl cy ulong 8
+ok1 = wlm_send fd
+wlm_begin ulong pid ulong 5
+ok2 = wlm_send fd
+end
+end
+end
+end
+end
+
+note Inject pointer button press + release ONLY into clients bound to `seat`
+note btn: 1=left(272), 2=middle(274), 3=right(273)
+fn wl_seat_inject_click seat ulong btn ulong to void
+lbtn = ulong 272
+if eq btn ulong 3
+lbtn = ulong 273
+end
+if eq btn ulong 2
+lbtn = ulong 274
+end
+put s_events seat add get s_events seat ulong 2
+tnow = wl_now_ms
+for c ulong 32
+if ne get wc_active c ulong 0
+if eq get wc_seat c seat
+pid = get wc_ptr_id c
+if ne pid uint 0
+fd = get wc_fd c
+ser1 = wl_next_serial seat
+wlm_begin ulong pid ulong 3
+wlm_u32 ser1
+wlm_u32 tnow
+wlm_u32 lbtn
+wlm_u32 ulong 1
+ok1 = wlm_send fd
+wlm_begin ulong pid ulong 5
+ok2 = wlm_send fd
+ser2 = wl_next_serial seat
+wlm_begin ulong pid ulong 3
+wlm_u32 ser2
+wlm_u32 add tnow ulong 1
+wlm_u32 lbtn
+wlm_u32 ulong 0
+ok3 = wlm_send fd
+wlm_begin ulong pid ulong 5
+ok4 = wlm_send fd
+end
+end
+end
+end
+end
+
+note Map ASCII byte to Linux evdev keycode (for Wayland wl_keyboard.key)
+fn ascii_to_evdev ch uchar to ulong
+c = ulong ch
+if eq c ulong 10
+ret ulong 28
+end
+if eq c ulong 9
+ret ulong 15
+end
+if eq c ulong 27
+ret ulong 1
+end
+if eq c ulong 8
+ret ulong 14
+end
+if eq c ulong 32
+ret ulong 57
+end
+if and ge c ulong 49 le c ulong 57
+ret add ulong 2 sub c ulong 49
+end
+if eq c ulong 48
+ret ulong 11
+end
+if eq c ulong 45
+ret ulong 12
+end
+if eq c ulong 61
+ret ulong 13
+end
+if eq c ulong 47
+ret ulong 53
+end
+if eq c ulong 46
+ret ulong 52
+end
+if eq c ulong 44
+ret ulong 51
+end
+if eq c ulong 59
+ret ulong 39
+end
+note Lowercase/uppercase a..z -> standard QWERTY evdev scancode
+lc = c
+if and ge c ulong 65 le c ulong 90
+lc = add c ulong 32
+end
+if eq lc ulong 113
+ret ulong 16
+end
+if eq lc ulong 119
+ret ulong 17
+end
+if eq lc ulong 101
+ret ulong 18
+end
+if eq lc ulong 114
+ret ulong 19
+end
+if eq lc ulong 116
+ret ulong 20
+end
+if eq lc ulong 121
+ret ulong 21
+end
+if eq lc ulong 117
+ret ulong 22
+end
+if eq lc ulong 105
+ret ulong 23
+end
+if eq lc ulong 111
+ret ulong 24
+end
+if eq lc ulong 112
+ret ulong 25
+end
+if eq lc ulong 97
+ret ulong 30
+end
+if eq lc ulong 115
+ret ulong 31
+end
+if eq lc ulong 100
+ret ulong 32
+end
+if eq lc ulong 102
+ret ulong 33
+end
+if eq lc ulong 103
+ret ulong 34
+end
+if eq lc ulong 104
+ret ulong 35
+end
+if eq lc ulong 106
+ret ulong 36
+end
+if eq lc ulong 107
+ret ulong 37
+end
+if eq lc ulong 108
+ret ulong 38
+end
+if eq lc ulong 122
+ret ulong 44
+end
+if eq lc ulong 120
+ret ulong 45
+end
+if eq lc ulong 99
+ret ulong 46
+end
+if eq lc ulong 118
+ret ulong 47
+end
+if eq lc ulong 98
+ret ulong 48
+end
+if eq lc ulong 110
+ret ulong 49
+end
+if eq lc ulong 109
+ret ulong 50
+end
+ret ulong 57
+end
+
+note Inject a single key press + release ONLY into clients bound to `seat`
+fn wl_seat_inject_key seat ulong keycode ulong shifted bool to void
+put s_key_last seat keycode
+put s_events seat add get s_events seat ulong 2
+tnow = wl_now_ms
+for c ulong 32
+if ne get wc_active c ulong 0
+if eq get wc_seat c seat
+kid = get wc_kbd_id c
+if ne kid uint 0
+fd = get wc_fd c
+if shifted
+serm1 = wl_next_serial seat
+wlm_begin ulong kid ulong 4
+wlm_u32 serm1
+wlm_u32 ulong 1
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+okm1 = wlm_send fd
+end
+ser1 = wl_next_serial seat
+wlm_begin ulong kid ulong 3
+wlm_u32 ser1
+wlm_u32 tnow
+wlm_u32 keycode
+wlm_u32 ulong 1
+ok1 = wlm_send fd
+ser2 = wl_next_serial seat
+wlm_begin ulong kid ulong 3
+wlm_u32 ser2
+wlm_u32 add tnow ulong 1
+wlm_u32 keycode
+wlm_u32 ulong 0
+ok2 = wlm_send fd
+if shifted
+serm2 = wl_next_serial seat
+wlm_begin ulong kid ulong 4
+wlm_u32 serm2
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+okm2 = wlm_send fd
+end
+end
+end
+end
+end
+end
+
+note Type text from tmp_val[0..tmp_val_len) into a Wayland seat
+fn wl_seat_inject_text seat ulong to void
+n = get tmp_val_len 0
+i = ulong 0
+while lt i n bound 1024
+ch = get tmp_val i
+kc = ascii_to_evdev ch
+sh = and ge ch uchar 65 le ch uchar 90
+wl_seat_inject_key seat kc sh
+i = add i ulong 1
+end
+end

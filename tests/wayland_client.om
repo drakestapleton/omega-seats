@@ -1,0 +1,458 @@
+note omega-seats tests/wayland_client.om: pure seeded OM-2 live Wayland seat client
+note Usage: wayland-client <socket_path> <paint_r> <paint_g> <paint_b> <wait_ms>
+note Connects to WAYLAND_DISPLAY socket, binds wl_compositor/wl_output/wl_seat/xdg_wm_base/omega_seat_shm_v1,
+note paints a color stripe into the seat's shared framebuffer, listens for injected pointer/keyboard events,
+note and prints WL_CLIENT_OK globals=... x=... y=... btn=... key=... fb_painted=1.
+
+global cl_sa uchar 112
+global cl_tx uchar 512
+global cl_tx_len ulong 1
+global cl_rx uchar 16384
+global cl_rx_len ulong 1
+global cl_fb_path uchar 256
+global cl_fb_plen ulong 1
+global cl_fb_w ulong 1
+global cl_fb_h ulong 1
+global cl_globals ulong 1
+global cl_px ulong 1
+global cl_py ulong 1
+global cl_btn ulong 1
+global cl_key ulong 1
+global cl_painted ulong 1
+global cl_row uchar 16384
+global cl_out uchar 512
+global cl_olen ulong 1
+global cl_rgb uchar 4
+
+text tw_comp "wl_compositor"
+text tw_out "wl_output"
+text tw_seat "wl_seat"
+text tw_xdg "xdg_wm_base"
+text tw_oshm "omega_seat_shm_v1"
+text tw_title "omega-pure-wl-client"
+text tw_ok1 "WL_CLIENT_OK globals="
+text tw_ok2 " x="
+text tw_ok3 " y="
+text tw_ok4 " btn="
+text tw_ok5 " key="
+text tw_ok6 " fb_painted="
+text tw_nl "\n"
+
+fn tx_reset to void
+put cl_tx_len 0 ulong 0
+end
+
+fn tx_u32 v ulong to void
+p = get cl_tx_len 0
+put cl_tx p uchar and v ulong 255
+put cl_tx add p ulong 1 uchar and shr v ulong 8 ulong 255
+put cl_tx add p ulong 2 uchar and shr v ulong 16 ulong 255
+put cl_tx add p ulong 3 uchar and shr v ulong 24 ulong 255
+put cl_tx_len 0 add p ulong 4
+end
+
+fn tx_str s view uchar * to void
+slen = len s
+tx_u32 add slen ulong 1
+p = get cl_tx_len 0
+i = ulong 0
+while lt i slen bound 256
+put cl_tx p get s i
+p = add p ulong 1
+i = add i ulong 1
+end
+put cl_tx p uchar 0
+p = add p ulong 1
+while ne and p ulong 3 ulong 0 bound 4
+put cl_tx p uchar 0
+p = add p ulong 1
+end
+put cl_tx_len 0 p
+end
+
+fn tx_begin oid ulong op ulong to void
+tx_reset
+tx_u32 oid
+tx_u32 op
+end
+
+fn tx_send fd int to bool
+mlen = get cl_tx_len 0
+op = or ulong get cl_tx 4 shl ulong get cl_tx 5 ulong 8
+word = or shl mlen ulong 16 op
+put cl_tx 4 uchar and word ulong 255
+put cl_tx 5 uchar and shr word ulong 8 ulong 255
+put cl_tx 6 uchar and shr word ulong 16 ulong 255
+put cl_tx 7 uchar and shr word ulong 24 ulong 255
+done = ulong 0
+while lt done mlen bound 512
+k = sendmsg fd cl_tx done sub mlen done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+fn rx_u32 off ulong to ulong
+b0 = ulong get cl_rx off
+b1 = shl ulong get cl_rx add off ulong 1 ulong 8
+b2 = shl ulong get cl_rx add off ulong 2 ulong 16
+b3 = shl ulong get cl_rx add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn parse_u64_s s view uchar * n ulong to ulong
+acc = ulong 0
+i = ulong 0
+while lt i n bound 24
+c = get s i
+if or lt c uchar 48 gt c uchar 57
+break
+end
+acc = add mul acc ulong 10 sub ulong c ulong 48
+i = add i ulong 1
+end
+ret acc
+end
+
+fn paint_fb to void
+pr = get cl_rgb 0
+pg = get cl_rgb 1
+pb = get cl_rgb 2
+plen = get cl_fb_plen 0
+w = get cl_fb_w 0
+h = get cl_fb_h 0
+if or eq plen ulong 0 or eq w ulong 0 eq h ulong 0
+ret
+end
+fd = fopen cl_fb_path ulong 0 plen int 524290 int 0
+if lt fd long 0
+ret
+end
+rb = mul w ulong 4
+if gt rb ulong 16384
+cl0 = fclose int fd
+ret
+end
+x = ulong 0
+while lt x w bound 4096
+o = mul x ulong 4
+put cl_row o pb
+put cl_row add o ulong 1 pg
+put cl_row add o ulong 2 pr
+put cl_row add o ulong 3 uchar 255
+x = add x ulong 1
+end
+y = ulong 16
+while lt y ulong 48 bound 32
+if lt y h
+pw = pwrite int fd cl_row ulong 0 rb long mul y rb
+end
+y = add y ulong 1
+end
+cl1 = fclose int fd
+put cl_painted 0 ulong 1
+end
+
+fn handle_ev pos ulong oid ulong op ulong mlen ulong to void
+note wl_registry (2) ev 0 global
+if and eq oid ulong 2 eq op ulong 0
+put cl_globals 0 add get cl_globals 0 ulong 1
+ret
+end
+note omega_seat_shm_v1 (8) ev 0 fb_info(path, w, h, stride, fmt)
+if and eq oid ulong 8 eq op ulong 0
+if ge mlen ulong 28
+slen = rx_u32 add pos ulong 8
+if gt slen ulong 1
+cp = sub slen ulong 1
+if gt cp ulong 250
+cp = ulong 250
+end
+i = ulong 0
+while lt i cp bound 250
+ch = get cl_rx add add pos ulong 12 i
+put cl_fb_path i ch
+i = add i ulong 1
+end
+put cl_fb_plen 0 cp
+pad = slen
+r4 = and pad ulong 3
+if ne r4 ulong 0
+pad = add pad sub ulong 4 r4
+end
+woff = add add pos ulong 12 pad
+if le add woff ulong 8 add pos mlen
+put cl_fb_w 0 rx_u32 woff
+put cl_fb_h 0 rx_u32 add woff ulong 4
+paint_fb
+end
+end
+end
+ret
+end
+note wl_pointer (10): ev 2 = motion(time, fx, fy), ev 3 = button(ser, time, btn, state)
+if eq oid ulong 10
+if and eq op ulong 2 ge mlen ulong 20
+fx = rx_u32 add pos ulong 12
+fy = rx_u32 add pos ulong 16
+put cl_px 0 shr fx ulong 8
+put cl_py 0 shr fy ulong 8
+ret
+end
+if and eq op ulong 3 ge mlen ulong 24
+btn = rx_u32 add pos ulong 16
+st = rx_u32 add pos ulong 20
+if eq st ulong 1
+put cl_btn 0 btn
+end
+ret
+end
+ret
+end
+note wl_keyboard (11): ev 3 = key(ser, time, key, state)
+if eq oid ulong 11
+if and eq op ulong 3 ge mlen ulong 24
+kc = rx_u32 add pos ulong 16
+st2 = rx_u32 add pos ulong 20
+if eq st2 ulong 1
+put cl_key 0 kc
+end
+ret
+end
+ret
+end
+end
+
+fn pump_events fd int timeout_ns long to bool
+wi = waitio fd int 1 timeout_ns
+if le wi long 0
+ret false
+end
+cur = get cl_rx_len 0
+k = recv fd cl_rx cur sub ulong 16384 cur int 0
+if le k long 0
+ret false
+end
+tot = add cur ulong k
+pos = ulong 0
+while le add pos ulong 8 tot bound 256
+oid = rx_u32 pos
+hdr = rx_u32 add pos ulong 4
+op = and hdr ulong 0xffff
+mlen = shr hdr ulong 16
+if or lt mlen ulong 8 gt add pos mlen tot
+break
+end
+handle_ev pos oid op mlen
+pos = add pos mlen
+end
+rem_b = sub tot pos
+if gt rem_b ulong 0
+i = ulong 0
+while lt i rem_b bound 16384
+ch = get cl_rx add pos i
+put cl_rx i ch
+i = add i ulong 1
+end
+end
+put cl_rx_len 0 rem_b
+ret true
+end
+
+fn ob_str s view uchar * to void
+p = get cl_olen 0
+n = len s
+i = ulong 0
+while lt i n bound 256
+put cl_out add p i get s i
+i = add i ulong 1
+end
+put cl_olen 0 add p n
+end
+
+fn ob_u64 v ulong to void
+dig = new uchar 24 0
+if eq v ulong 0
+p = get cl_olen 0
+put cl_out p uchar 48
+put cl_olen 0 add p ulong 1
+ret
+end
+cur = v
+k = ulong 0
+while gt cur ulong 0 bound 24
+put dig k uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+k = add k ulong 1
+end
+p2 = get cl_olen 0
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+put cl_out p2 get dig k
+p2 = add p2 ulong 1
+end
+put cl_olen 0 p2
+end
+
+fn wl_parse_arg_u64 idx ulong to ulong
+a = new uchar 32 0
+al = argread idx a ulong 0 ulong 32
+if le al long 0
+ret ulong 0
+end
+ret parse_u64_s a ulong al
+end
+
+fn wl_open_sock to int
+sp = new uchar 128 0
+sl = argread ulong 1 sp ulong 0 ulong 128
+if or le sl long 0 gt sl long 107
+ret int -1
+end
+for z ulong 110
+put cl_sa z uchar 0
+end
+put cl_sa 0 uchar 1
+i = ulong 0
+while lt i ulong sl bound 108
+put cl_sa add i ulong 2 get sp i
+i = add i ulong 1
+end
+fd = socknew int 1 int 524289 int 0
+if lt fd long 0
+ret int -1
+end
+if ne connect int fd cl_sa ulong 0 add ulong sl ulong 3 long 0
+cl0 = fclose int fd
+ret int -1
+end
+ret int fd
+end
+
+fn wl_send_binds fd int to void
+tx_begin ulong 2 ulong 0
+tx_u32 ulong 1
+tx_str tw_comp
+tx_u32 ulong 4
+tx_u32 ulong 4
+o1 = tx_send fd
+
+tx_begin ulong 2 ulong 0
+tx_u32 ulong 3
+tx_str tw_out
+tx_u32 ulong 2
+tx_u32 ulong 5
+o2 = tx_send fd
+
+tx_begin ulong 2 ulong 0
+tx_u32 ulong 4
+tx_str tw_seat
+tx_u32 ulong 5
+tx_u32 ulong 6
+o3 = tx_send fd
+
+tx_begin ulong 2 ulong 0
+tx_u32 ulong 5
+tx_str tw_xdg
+tx_u32 ulong 2
+tx_u32 ulong 7
+o4 = tx_send fd
+
+tx_begin ulong 2 ulong 0
+tx_u32 ulong 6
+tx_str tw_oshm
+tx_u32 ulong 1
+tx_u32 ulong 8
+o5 = tx_send fd
+end
+
+fn wl_create_objs fd int to void
+tx_begin ulong 4 ulong 0
+tx_u32 ulong 9
+o1 = tx_send fd
+
+tx_begin ulong 6 ulong 0
+tx_u32 ulong 10
+o2 = tx_send fd
+
+tx_begin ulong 6 ulong 1
+tx_u32 ulong 11
+o3 = tx_send fd
+
+tx_begin ulong 7 ulong 2
+tx_u32 ulong 12
+tx_u32 ulong 9
+o4 = tx_send fd
+
+tx_begin ulong 12 ulong 1
+tx_u32 ulong 13
+o5 = tx_send fd
+
+tx_begin ulong 13 ulong 2
+tx_str tw_title
+o6 = tx_send fd
+
+tx_begin ulong 9 ulong 6
+o7 = tx_send fd
+end
+
+fn main to int
+if lt argcnt long 6
+ret int 2
+end
+put cl_rgb 0 uchar and wl_parse_arg_u64 ulong 2 ulong 255
+put cl_rgb 1 uchar and wl_parse_arg_u64 ulong 3 ulong 255
+put cl_rgb 2 uchar and wl_parse_arg_u64 ulong 4 ulong 255
+wait_ms = wl_parse_arg_u64 ulong 5
+
+fd = wl_open_sock
+if lt fd int 0
+ret int 5
+end
+
+tx_begin ulong 1 ulong 1
+tx_u32 ulong 2
+o1 = tx_send fd
+tx_begin ulong 1 ulong 0
+tx_u32 ulong 3
+o2 = tx_send fd
+p1 = pump_events fd long 1000000000
+
+wl_send_binds fd
+wl_create_objs fd
+
+start = monons
+dead = add start mul long wait_ms long 1000000
+while lt monons dead bound 4096
+p2 = pump_events fd long 50000000
+if eq get cl_painted 0 ulong 1
+tx_begin ulong 8 ulong 0
+tx_u32 ulong 0
+tx_u32 ulong 16
+tx_u32 get cl_fb_w 0
+tx_u32 ulong 32
+o3 = tx_send fd
+end
+end
+
+cl1 = fclose fd
+put cl_olen 0 ulong 0
+ob_str tw_ok1
+ob_u64 get cl_globals 0
+ob_str tw_ok2
+ob_u64 get cl_px 0
+ob_str tw_ok3
+ob_u64 get cl_py 0
+ob_str tw_ok4
+ob_u64 get cl_btn 0
+ob_str tw_ok5
+ob_u64 get cl_key 0
+ob_str tw_ok6
+ob_u64 get cl_painted 0
+ob_str tw_nl
+w = write int 1 cl_out ulong 0 get cl_olen 0
+ret int 0
+end

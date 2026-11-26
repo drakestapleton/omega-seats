@@ -1,0 +1,323 @@
+note omega-seats src/seat_core.om: seat table, CSPRNG lease tokens, human-seat guardrail, framebuffer
+
+fn seats_init to void
+put g_port 0 ulong 18610
+put g_ctrl_fd 0 int -1
+put g_next_gen 0 ulong 1
+put g_next_xdisp 0 MIN_SAFE_XDISP
+put g_auth_denials 0 ulong 0
+put g_guard_blocks 0 ulong 0
+put g_rt_dir_len 0 len t_def_rt
+i = ulong 0
+while lt i len t_def_rt bound 256
+put g_rt_dir i get t_def_rt i
+i = add i ulong 1
+end
+for s ulong 32
+put s_state s SEAT_FREE
+put s_wl_lfd s int -1
+put s_fb_fd s int -1
+put s_x_fd s int -1
+put s_x_pid s int 0
+end
+for c ulong 32
+put wc_active c ulong 0
+put wc_fd c int -1
+end
+for p ulong 64
+put proc_active p ulong 0
+put proc_pid p int 0
+end
+end
+
+note Set runtime directory (creates directory mode 0700 if absent)
+fn seats_set_rtdir dir view uchar * dlen ulong to void
+n = dlen
+if gt n ulong 200
+n = ulong 200
+end
+i = ulong 0
+while lt i n bound 200
+put g_rt_dir i get dir i
+i = add i ulong 1
+end
+put g_rt_dir_len 0 n
+mk = makedir g_rt_dir ulong 0 n int 448
+end
+
+note Human-seat guardrail: refuse targeting human primary displays (:0..:9, wayland-0, wayland-1)
+fn guard_xdisp_safe disp ulong to bool
+if lt disp ulong 10
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+ret true
+end
+
+fn guard_name_safe name view uchar * nlen ulong to bool
+if eq nlen ulong 0
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if gt nlen ulong 48
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if slice_eq name ulong 0 nlen t_wayland_0
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if slice_eq name ulong 0 nlen t_wayland_1
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+note Disallow path traversal or control bytes in seat name
+i = ulong 0
+while lt i nlen bound 48
+c = get name i
+if or lt c uchar 33 gt c uchar 126
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if or eq c uchar 47 eq c uchar 92
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if eq c uchar 46
+if gt add i ulong 1 nlen
+else
+if lt add i ulong 1 nlen
+if eq get name add i ulong 1 uchar 46
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+end
+end
+end
+i = add i ulong 1
+end
+ret true
+end
+
+note Generate 128-bit cryptographic hex lease token (32 ASCII hex chars) into s_tokens[slot*32..]
+fn seat_gen_token slot ulong to bool
+raw = new uchar 16 0
+kr = random raw ulong 0 ulong 16 int 0
+if ne kr long 16
+ret false
+end
+base = mul slot SEAT_TOK_STRIDE
+for i ulong 16
+b = ulong get raw i
+hi = shr b ulong 4
+lo = and b ulong 15
+put s_tokens add base mul i ulong 2 get t_hex_chars hi
+put s_tokens add base add mul i ulong 2 ulong 1 get t_hex_chars lo
+end
+ret true
+end
+
+note Constant-time token verification for cross-seat isolation
+fn seat_verify_token slot ulong tok view uchar * tlen ulong to bool
+if ge slot MAX_SEATS
+put g_auth_denials 0 add get g_auth_denials 0 ulong 1
+ret false
+end
+if ne get s_state slot SEAT_ACTIVE
+put g_auth_denials 0 add get g_auth_denials 0 ulong 1
+ret false
+end
+if ne tlen SEAT_TOK_STRIDE
+put g_auth_denials 0 add get g_auth_denials 0 ulong 1
+ret false
+end
+base = mul slot SEAT_TOK_STRIDE
+diff = ulong 0
+for i ulong 32
+a = ulong get s_tokens add base i
+b = ulong get tok i
+diff = or diff xor a b
+end
+if ne diff ulong 0
+put g_auth_denials 0 add get g_auth_denials 0 ulong 1
+ret false
+end
+ret true
+end
+
+note Allocate a free seat slot; returns MAX_SEATS if table full
+fn seat_alloc_slot to ulong
+for s ulong 32
+if eq get s_state s SEAT_FREE
+ret s
+end
+end
+ret MAX_SEATS
+end
+
+note Copy seat name into s_names[slot*64..]
+fn seat_set_name slot ulong name view uchar * nlen ulong to void
+base = mul slot SEAT_NAME_STRIDE
+n = nlen
+if gt n ulong 60
+n = ulong 60
+end
+i = ulong 0
+while lt i n bound 60
+put s_names add base i get name i
+i = add i ulong 1
+end
+put s_name_len slot n
+end
+
+fn seat_fb_fill_row w ulong r uchar g uchar b uchar to void
+x = ulong 0
+while lt x w bound 8192
+o = mul x ulong 4
+put tmp_fb_scan o b
+put tmp_fb_scan add o ulong 1 g
+put tmp_fb_scan add o ulong 2 r
+put tmp_fb_scan add o ulong 3 uchar 255
+x = add x ulong 1
+end
+end
+
+fn seat_fb_paint_init fd int slot ulong w ulong h ulong to bool
+row_bytes = mul w ulong 4
+ar = uchar and add ulong 40 mul slot ulong 37 ulong 255
+ag = uchar and add ulong 160 mul slot ulong 23 ulong 255
+seat_fb_fill_row w ar ag uchar 235
+y = ulong 0
+while lt y ulong 6 bound 6
+if lt y h
+pw = pwrite fd tmp_fb_scan ulong 0 row_bytes long mul y row_bytes
+end
+y = add y ulong 1
+end
+seat_fb_fill_row w uchar 11 uchar 18 uchar 32
+y2 = ulong 6
+while lt y2 h bound 8192
+pw2 = pwrite fd tmp_fb_scan ulong 0 row_bytes long mul y2 row_bytes
+if ne pw2 long row_bytes
+ret false
+end
+y2 = add y2 ulong 1
+end
+ret true
+end
+
+note Create file-backed ARGB8888 virtual framebuffer for a seat (filled with deep-navy seat canvas)
+fn seat_fb_create slot ulong w ulong h ulong to bool
+tp_reset
+tp_rt_dir
+tp_str t_slash
+tp_str t_agent_pfx
+tp_u64 slot
+tp_str t_fb_sfx
+plen = get tmp_path_len 0
+pbase = mul slot SEAT_PATH_STRIDE
+i = ulong 0
+while lt i plen bound 128
+put s_fb_paths add pbase i get tmp_path i
+i = add i ulong 1
+end
+put s_fb_path_len slot plen
+fd = fopen tmp_path ulong 0 plen int 524866 int 384
+if lt fd long 0
+ret false
+end
+fr = ftrunc int fd long mul mul w h ulong 4
+if lt fr long 0
+cl = fclose int fd
+ret false
+end
+if not seat_fb_paint_init int fd slot w h
+cl2 = fclose int fd
+ret false
+end
+put s_fb_fd slot int fd
+ret true
+end
+
+note Overlay a visible 9x9 ghost cursor crosshair onto tmp_fb_scan when encoding row y
+fn seat_draw_cursor_on_row slot ulong y ulong w ulong to void
+px = get s_ptr_x slot
+py = get s_ptr_y slot
+dy = ulong 0
+if lt y py
+dy = sub py y
+else
+dy = sub y py
+end
+if gt dy ulong 4
+ret
+end
+x = ulong 0
+dx = ulong 0
+while lt x w bound 8192
+if lt x px
+dx = sub px x
+else
+dx = sub x px
+end
+if le dx ulong 4
+if or eq dx ulong 0 eq dy ulong 0
+o = mul x ulong 4
+put tmp_fb_scan o uchar 255
+put tmp_fb_scan add o ulong 1 uchar 225
+put tmp_fb_scan add o ulong 2 uchar 56
+put tmp_fb_scan add o ulong 3 uchar 255
+end
+end
+x = add x ulong 1
+end
+end
+
+note Stream a Wayland seat's file-backed framebuffer as a live PNG to fd or socket
+fn seat_fb_write_png slot ulong out_fd int is_sock bool to bool
+fbfd = get s_fb_fd slot
+if lt fbfd int 0
+ret false
+end
+w = get s_width slot
+h = get s_height slot
+if not png_write_header out_fd is_sock w h
+ret false
+end
+row_bytes = mul w ulong 4
+y = ulong 0
+while lt y h bound 8192
+pr = pread fbfd tmp_fb_scan ulong 0 row_bytes long mul y row_bytes
+if ne pr long row_bytes
+ret false
+end
+seat_draw_cursor_on_row slot y w
+bgrx_to_rgb_row w
+last = eq add y ulong 1 h
+if not png_write_rgb_row out_fd is_sock w last
+ret false
+end
+y = add y ulong 1
+end
+ret png_write_iend out_fd is_sock
+end
+
+note Close and unlink a seat's framebuffer file
+fn seat_fb_destroy slot ulong to void
+fbfd = get s_fb_fd slot
+if ge fbfd int 0
+cl = fclose fbfd
+put s_fb_fd slot int -1
+end
+plen = get s_fb_path_len slot
+if gt plen ulong 0
+base = mul slot SEAT_PATH_STRIDE
+i = ulong 0
+while lt i plen bound 128
+put tmp_path i get s_fb_paths add base i
+i = add i ulong 1
+end
+ul = unlink tmp_path ulong 0 plen
+put s_fb_path_len slot ulong 0
+end
+end

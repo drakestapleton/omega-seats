@@ -1,0 +1,172 @@
+note omega-seats src/daemon_main.om: omega-seatsd event-loop daemon entrypoint
+note Multiplexes 127.0.0.1 HTTP/MCP control plane + all active Wayland seat sockets & clients via pollfds.
+
+text t_d_banner "omega-seatsd listening on 127.0.0.1:"
+text t_d_rt " runtime_dir="
+text t_d_err_bind "omega-seatsd: failed to bind 127.0.0.1 control socket\n"
+text t_f_port "--port"
+text t_f_rt "--runtime-dir"
+
+fn poll_add fd int kind ulong slot ulong to void
+cnt = get g_poll_cnt 0
+if ge cnt ulong 120
+ret
+end
+off = mul cnt ulong 8
+u = ulong fd
+put g_poll_buf off uchar and u ulong 255
+put g_poll_buf add off ulong 1 uchar and shr u ulong 8 ulong 255
+put g_poll_buf add off ulong 2 uchar and shr u ulong 16 ulong 255
+put g_poll_buf add off ulong 3 uchar and shr u ulong 24 ulong 255
+put g_poll_buf add off ulong 4 uchar 1
+put g_poll_buf add off ulong 5 uchar 0
+put g_poll_buf add off ulong 6 uchar 0
+put g_poll_buf add off ulong 7 uchar 0
+put g_poll_kind cnt kind
+put g_poll_slot cnt slot
+put g_poll_cnt 0 add cnt ulong 1
+end
+
+fn parse_daemon_args to void
+a1 = new uchar 256 0
+a2 = new uchar 256 0
+ac = argcnt
+i = ulong 1
+while lt i ulong ac bound 32
+l1 = argread i a1 ulong 0 ulong 256
+if gt l1 long 0
+if slice_eq a1 ulong 0 ulong l1 t_f_port
+if lt add i ulong 1 ulong ac
+l2 = argread add i ulong 1 a2 ulong 0 ulong 256
+if gt l2 long 0
+pv = parse_u64_slice a2 ulong 0 ulong l2
+if gt pv ulong 0
+put g_port 0 pv
+end
+end
+i = add i ulong 1
+end
+else
+if slice_eq a1 ulong 0 ulong l1 t_f_rt
+if lt add i ulong 1 ulong ac
+l3 = argread add i ulong 1 a2 ulong 0 ulong 256
+if gt l3 long 0
+seats_set_rtdir a2 ulong l3
+end
+end
+i = add i ulong 1
+end
+end
+end
+i = add i ulong 1
+end
+end
+
+fn poll_step ctrl_fd int to void
+put g_poll_cnt 0 ulong 0
+poll_add ctrl_fd ulong 1 ulong 0
+for s ulong 32
+if eq get s_state s SEAT_ACTIVE
+if eq get s_backend s BACKEND_WAYLAND
+lfd = get s_wl_lfd s
+if ge lfd int 0
+poll_add lfd ulong 2 s
+end
+end
+end
+end
+for c ulong 32
+if ne get wc_active c ulong 0
+cfd = get wc_fd c
+if ge cfd int 0
+poll_add cfd ulong 3 c
+end
+end
+end
+n = get g_poll_cnt 0
+pr = pollfds g_poll_buf ulong 0 mul n ulong 8 long 50000000
+if le pr long 0
+ret
+end
+i = ulong 0
+while lt i n bound 128
+off = mul i ulong 8
+rev = or ulong get g_poll_buf add off ulong 6 shl ulong get g_poll_buf add off ulong 7 ulong 8
+if ne rev ulong 0
+kind = get g_poll_kind i
+slot = get g_poll_slot i
+if eq kind ulong 1
+acfd = accept ctrl_fd int 524288
+if ge acfd long 0
+http_handle_client int acfd
+cl = fclose int acfd
+end
+else
+if eq kind ulong 2
+wl_seat_accept slot
+else
+if eq kind ulong 3
+wl_client_read slot
+end
+end
+end
+end
+i = add i ulong 1
+end
+end
+
+fn main to int
+one = new uchar 4 0
+sa = new uchar 16 0
+seats_init
+parse_daemon_args
+note Ensure runtime directory exists (mode 0700)
+mk = makedir g_rt_dir ulong 0 get g_rt_dir_len 0 int 448
+
+lfd = socknew int 2 int 524289 int 0
+if lt lfd long 0
+w0 = write int 2 t_d_err_bind ulong 0 len t_d_err_bind
+ret int 1
+end
+put one 0 uchar 1
+so = sockopt int lfd int 1 int 2 one ulong 0 ulong 4
+note Strictly bind 127.0.0.1 (loopback only — zero remote exposure!)
+pv = get g_port 0
+put sa 0 uchar 2
+put sa 1 uchar 0
+put sa 2 uchar and shr pv ulong 8 ulong 255
+put sa 3 uchar and pv ulong 255
+put sa 4 uchar 127
+put sa 5 uchar 0
+put sa 6 uchar 0
+put sa 7 uchar 1
+br = bind int lfd sa ulong 0 ulong 16
+if ne br long 0
+w1 = write int 2 t_d_err_bind ulong 0 len t_d_err_bind
+ret int 1
+end
+lr = listen int lfd int 32
+if ne lr long 0
+w2 = write int 2 t_d_err_bind ulong 0 len t_d_err_bind
+ret int 1
+end
+put g_ctrl_fd 0 int lfd
+
+rb_reset
+rb_str t_d_banner
+rb_u64 pv
+rb_str t_d_rt
+ri = ulong 0
+while lt ri get g_rt_dir_len 0 bound 256
+rb_byte get g_rt_dir ri
+ri = add ri ulong 1
+end
+rb_str t_nl
+w3 = write int 1 resp_buf ulong 0 get resp_len 0
+
+while true bound 900000000
+proc_reap_all
+poll_step int lfd
+end
+ret int 0
+end

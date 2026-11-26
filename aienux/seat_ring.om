@@ -1,0 +1,106 @@
+note omega-seats aienux/seat_ring.om: Tier 3 Aienux lock-free SPSC private per-seat input ring
+note Zero cross-seat leakage: every enqueue/dequeue checks the seat's capability generation.
+note Backpressure is explicit (ARING_ERR_FULL); unread events are never silently overwritten.
+
+const ARING_MAX_SEATS ulong 16
+const ARING_CAP ulong 64
+const ARING_MASK ulong 63
+const ARING_OK ulong 0
+const ARING_ERR_SEAT ulong 1
+const ARING_ERR_CAP ulong 2
+const ARING_ERR_FULL ulong 3
+const ARING_ERR_EMPTY ulong 4
+
+const AEV_PTR_MOVE ulong 1
+const AEV_PTR_BTN ulong 2
+const AEV_KEY ulong 3
+const AEV_FOCUS ulong 4
+const AEV_SEMANTIC ulong 5
+
+global aring_gen ulong 16
+global aring_head ulong 16
+global aring_tail ulong 16
+global aring_seq ulong 16
+note 16 seats * 64 slots = 1024 entries
+global aring_kind ulong 1024
+global aring_a0 ulong 1024
+global aring_a1 ulong 1024
+global aring_a2 ulong 1024
+note Last popped event scratch
+global aring_pop_kind ulong 1
+global aring_pop_a0 ulong 1
+global aring_pop_a1 ulong 1
+global aring_pop_a2 ulong 1
+
+fn aring_init to void
+for s ulong 16
+put aring_gen s ulong 0
+put aring_head s ulong 0
+put aring_tail s ulong 0
+put aring_seq s ulong 0
+end
+end
+
+fn aring_bind seat ulong cap_gen ulong to ulong
+if ge seat ARING_MAX_SEATS
+ret ARING_ERR_SEAT
+end
+if eq cap_gen ulong 0
+ret ARING_ERR_CAP
+end
+put aring_gen seat cap_gen
+put aring_head seat ulong 0
+put aring_tail seat ulong 0
+put aring_seq seat ulong 0
+ret ARING_OK
+end
+
+fn aring_count seat ulong to ulong
+if ge seat ARING_MAX_SEATS
+ret ulong 0
+end
+ret sub get aring_tail seat get aring_head seat
+end
+
+fn aring_push seat ulong cap_gen ulong kind ulong a0 ulong a1 ulong a2 ulong to ulong
+if ge seat ARING_MAX_SEATS
+ret ARING_ERR_SEAT
+end
+if or eq cap_gen ulong 0 ne cap_gen get aring_gen seat
+ret ARING_ERR_CAP
+end
+head = get aring_head seat
+tail = get aring_tail seat
+if ge sub tail head ARING_CAP
+ret ARING_ERR_FULL
+end
+idx = add mul seat ARING_CAP and tail ARING_MASK
+put aring_kind idx kind
+put aring_a0 idx a0
+put aring_a1 idx a1
+put aring_a2 idx a2
+put aring_tail seat add tail ulong 1
+put aring_seq seat add get aring_seq seat ulong 1
+ret ARING_OK
+end
+
+fn aring_pop seat ulong cap_gen ulong to ulong
+if ge seat ARING_MAX_SEATS
+ret ARING_ERR_SEAT
+end
+if or eq cap_gen ulong 0 ne cap_gen get aring_gen seat
+ret ARING_ERR_CAP
+end
+head = get aring_head seat
+tail = get aring_tail seat
+if eq head tail
+ret ARING_ERR_EMPTY
+end
+idx = add mul seat ARING_CAP and head ARING_MASK
+put aring_pop_kind 0 get aring_kind idx
+put aring_pop_a0 0 get aring_a0 idx
+put aring_pop_a1 0 get aring_a1 idx
+put aring_pop_a2 0 get aring_a2 idx
+put aring_head seat add head ulong 1
+ret ARING_OK
+end

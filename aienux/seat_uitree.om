@@ -1,0 +1,146 @@
+note omega-seats aienux/seat_uitree.om: Tier 3 Aienux zero-pixel Semantic UI Tree
+note Agents interact directly with typed semantic widgets (BUTTON/TEXTBOX/LINK) without OCR,
+note bounded strictly to their own seat capability generation and redacting SENSITIVE nodes.
+
+const UIT_MAX_SEATS ulong 16
+const UIT_NODES_PER_SEAT ulong 32
+const UIT_NONE ulong 9999
+
+const UIT_ROLE_WINDOW ulong 1
+const UIT_ROLE_BUTTON ulong 2
+const UIT_ROLE_TEXTBOX ulong 3
+const UIT_ROLE_LINK ulong 4
+
+const UIT_FLG_VISIBLE ulong 1
+const UIT_FLG_ENABLED ulong 2
+const UIT_FLG_FOCUSED ulong 4
+const UIT_FLG_SENSITIVE ulong 8
+
+const UIT_ACT_PRESS ulong 1
+const UIT_ACT_FOCUS ulong 2
+const UIT_ACT_READ ulong 3
+
+const UIT_OK ulong 0
+const UIT_ERR_SEAT ulong 1
+const UIT_ERR_CAP ulong 2
+const UIT_ERR_NODE ulong 3
+const UIT_ERR_DISABLED ulong 4
+const UIT_ERR_SENSITIVE ulong 5
+
+global uit_gen ulong 16
+global uit_cnt ulong 16
+note 16 seats * 32 nodes = 512 slots
+global uit_role ulong 512
+global uit_flags ulong 512
+global uit_x ulong 512
+global uit_y ulong 512
+global uit_w ulong 512
+global uit_h ulong 512
+global uit_invokes ulong 512
+
+fn uit_init to void
+for s ulong 16
+put uit_gen s ulong 0
+put uit_cnt s ulong 0
+end
+for n ulong 512
+put uit_role n ulong 0
+put uit_flags n ulong 0
+put uit_invokes n ulong 0
+end
+end
+
+fn uit_bind seat ulong cap_gen ulong to ulong
+if ge seat UIT_MAX_SEATS
+ret UIT_ERR_SEAT
+end
+if eq cap_gen ulong 0
+ret UIT_ERR_CAP
+end
+put uit_gen seat cap_gen
+put uit_cnt seat ulong 0
+ret UIT_OK
+end
+
+note Register a semantic UI node inside seat `seat` (xy = x<<32|y, wh = w<<32|h); returns node index (0..31) or UIT_NONE
+fn uit_add_node seat ulong role ulong flags ulong xy ulong wh ulong to ulong
+if ge seat UIT_MAX_SEATS
+ret UIT_NONE
+end
+cnt = get uit_cnt seat
+if ge cnt UIT_NODES_PER_SEAT
+ret UIT_NONE
+end
+idx = add mul seat UIT_NODES_PER_SEAT cnt
+put uit_role idx role
+put uit_flags idx flags
+put uit_x idx shr xy ulong 32
+put uit_y idx and xy ulong 0xffffffff
+put uit_w idx shr wh ulong 32
+put uit_h idx and wh ulong 0xffffffff
+put uit_invokes idx ulong 0
+put uit_cnt seat add cnt ulong 1
+ret cnt
+end
+
+note Hit-test (px, py) strictly inside `seat`'s own UI tree (topmost visible+enabled node wins)
+fn uit_hit_test seat ulong px ulong py ulong to ulong
+if ge seat UIT_MAX_SEATS
+ret UIT_NONE
+end
+cnt = get uit_cnt seat
+if eq cnt ulong 0
+ret UIT_NONE
+end
+i = cnt
+while gt i ulong 0 bound 32
+i = sub i ulong 1
+idx = add mul seat UIT_NODES_PER_SEAT i
+fl = get uit_flags idx
+if eq and fl ulong 3 ulong 3
+nx = get uit_x idx
+ny = get uit_y idx
+nw = get uit_w idx
+nh = get uit_h idx
+if and ge px nx lt px add nx nw
+if and ge py ny lt py add ny nh
+ret i
+end
+end
+end
+end
+ret UIT_NONE
+end
+
+note Dispatch semantic action on node `nid` in `seat` (capability-gated, redacts SENSITIVE reads)
+fn uit_dispatch seat ulong cap_gen ulong nid ulong act ulong to ulong
+if ge seat UIT_MAX_SEATS
+ret UIT_ERR_SEAT
+end
+if or eq cap_gen ulong 0 ne cap_gen get uit_gen seat
+ret UIT_ERR_CAP
+end
+if ge nid get uit_cnt seat
+ret UIT_ERR_NODE
+end
+idx = add mul seat UIT_NODES_PER_SEAT nid
+fl = get uit_flags idx
+if eq and fl UIT_FLG_ENABLED ulong 0
+ret UIT_ERR_DISABLED
+end
+if eq act UIT_ACT_READ
+if ne and fl UIT_FLG_SENSITIVE ulong 0
+ret UIT_ERR_SENSITIVE
+end
+ret UIT_OK
+end
+if eq act UIT_ACT_PRESS
+put uit_invokes idx add get uit_invokes idx ulong 1
+ret UIT_OK
+end
+if eq act UIT_ACT_FOCUS
+put uit_flags idx or fl UIT_FLG_FOCUSED
+ret UIT_OK
+end
+ret UIT_ERR_NODE
+end

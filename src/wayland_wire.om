@@ -1,0 +1,200 @@
+note omega-seats src/wayland_wire.om: exact binary Wayland wire-protocol encoder/decoder
+note Operates on global tmp_msg (outgoing) and wc_rx_buf (per-client incoming ring/slice).
+
+fn wlm_reset to void
+put tmp_msg_len 0 ulong 0
+end
+
+fn wlm_u32 v ulong to void
+p = get tmp_msg_len 0
+if lt add p ulong 4 ulong 8190
+put tmp_msg p uchar and v ulong 255
+put tmp_msg add p ulong 1 uchar and shr v ulong 8 ulong 255
+put tmp_msg add p ulong 2 uchar and shr v ulong 16 ulong 255
+put tmp_msg add p ulong 3 uchar and shr v ulong 24 ulong 255
+put tmp_msg_len 0 add p ulong 4
+end
+end
+
+fn wlm_begin obj_id ulong opcode ulong to void
+wlm_reset
+wlm_u32 obj_id
+wlm_u32 opcode
+end
+
+note Patch total message size into header bits 16..31 (size << 16 | opcode)
+fn wlm_finish to ulong
+mlen = get tmp_msg_len 0
+op = or ulong get tmp_msg 4 shl ulong get tmp_msg 5 ulong 8
+word = or shl mlen ulong 16 op
+put tmp_msg 4 uchar and word ulong 255
+put tmp_msg 5 uchar and shr word ulong 8 ulong 255
+put tmp_msg 6 uchar and shr word ulong 16 ulong 255
+put tmp_msg 7 uchar and shr word ulong 24 ulong 255
+ret mlen
+end
+
+note Append Wayland string (u32 len_with_nul, bytes, NUL, 0-pad to 4-byte boundary)
+fn wlm_str s view uchar * to void
+slen = len s
+nlen = add slen ulong 1
+wlm_u32 nlen
+p = get tmp_msg_len 0
+i = ulong 0
+while lt i slen bound 512
+if lt p ulong 8180
+put tmp_msg p get s i
+p = add p ulong 1
+end
+i = add i ulong 1
+end
+if lt p ulong 8180
+put tmp_msg p uchar 0
+p = add p ulong 1
+end
+while ne and p ulong 3 ulong 0 bound 4
+if lt p ulong 8180
+put tmp_msg p uchar 0
+p = add p ulong 1
+end
+end
+put tmp_msg_len 0 p
+end
+
+note Append Wayland string from seat path/name buffer (tmp_path[0..tmp_path_len))
+fn wlm_str_tp to void
+slen = get tmp_path_len 0
+nlen = add slen ulong 1
+wlm_u32 nlen
+p = get tmp_msg_len 0
+i = ulong 0
+while lt i slen bound 256
+if lt p ulong 8180
+put tmp_msg p get tmp_path i
+p = add p ulong 1
+end
+i = add i ulong 1
+end
+if lt p ulong 8180
+put tmp_msg p uchar 0
+p = add p ulong 1
+end
+while ne and p ulong 3 ulong 0 bound 4
+if lt p ulong 8180
+put tmp_msg p uchar 0
+p = add p ulong 1
+end
+end
+put tmp_msg_len 0 p
+end
+
+note Append empty Wayland array (u32 length = 0)
+fn wlm_empty_arr to void
+wlm_u32 ulong 0
+end
+
+note Flush assembled Wayland message in tmp_msg[0..mlen) to client fd via MSG_NOSIGNAL sendmsg
+fn wlm_send fd int to bool
+mlen = wlm_finish
+done = ulong 0
+while lt done mlen bound 8192
+k = sendmsg fd tmp_msg done sub mlen done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+note Read u32 LE from client c's receive buffer at offset off
+fn wlr_u32 c ulong off ulong to ulong
+base = add mul c ulong 4096 off
+b0 = ulong get wc_rx_buf base
+b1 = shl ulong get wc_rx_buf add base ulong 1 ulong 8
+b2 = shl ulong get wc_rx_buf add base ulong 2 ulong 16
+b3 = shl ulong get wc_rx_buf add base ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+note Per-client Wayland object table lookup/register (slot 0..63 per client)
+fn wlo_clear c ulong to void
+base = mul c WL_OBJ_STRIDE
+for i ulong 64
+put wc_obj_id add base i uint 0
+put wc_obj_kind add base i WLO_NONE
+end
+note Object 1 is always wl_display
+put wc_obj_id base uint 1
+put wc_obj_kind base WLO_DISPLAY
+end
+
+fn wlo_set c ulong oid uint kind ulong to bool
+base = mul c WL_OBJ_STRIDE
+for i ulong 64
+cur = get wc_obj_id add base i
+if eq cur oid
+put wc_obj_kind add base i kind
+ret true
+end
+if eq cur uint 0
+put wc_obj_id add base i oid
+put wc_obj_kind add base i kind
+ret true
+end
+end
+ret false
+end
+
+fn wlo_del c ulong oid uint to void
+base = mul c WL_OBJ_STRIDE
+for i ulong 64
+if eq get wc_obj_id add base i oid
+put wc_obj_id add base i uint 0
+put wc_obj_kind add base i WLO_NONE
+ret
+end
+end
+end
+
+fn wlo_kind c ulong oid uint to ulong
+base = mul c WL_OBJ_STRIDE
+for i ulong 64
+if eq get wc_obj_id add base i oid
+ret get wc_obj_kind add base i
+end
+end
+ret WLO_NONE
+end
+
+note Emit wl_display.error(object_id, code, msg)
+fn wl_emit_error fd int oid ulong code ulong msg view uchar * to void
+wlm_begin ulong 1 ulong 0
+wlm_u32 oid
+wlm_u32 code
+wlm_str msg
+ok = wlm_send fd
+end
+
+note Emit wl_display.delete_id(id)
+fn wl_emit_delete_id fd int oid ulong to void
+wlm_begin ulong 1 ulong 1
+wlm_u32 oid
+ok = wlm_send fd
+end
+
+note Emit wl_callback.done(cb_id, data)
+fn wl_emit_callback_done fd int cb_id ulong data ulong to void
+wlm_begin cb_id ulong 0
+wlm_u32 data
+ok = wlm_send fd
+end
+
+note Emit wl_registry.global(reg_id, name, iface, version)
+fn wl_emit_global fd int reg_id ulong gname ulong iface view uchar * ver ulong to void
+wlm_begin reg_id ulong 0
+wlm_u32 gname
+wlm_str iface
+wlm_u32 ver
+ok = wlm_send fd
+end

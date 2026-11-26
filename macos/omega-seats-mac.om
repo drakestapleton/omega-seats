@@ -1,0 +1,403 @@
+target macos
+om2
+note omega-seats macos/omega-seats-mac.om: Tier 2 pure-Omega Apple Silicon Mach-O Offscreen Drawer Worker
+note Cross-compiled on Spark via Omega NG (@ng front-ir -> @ng opt -> @ng a64 macho) and ad-hoc signed on macOS.
+note Zero C, zero Swift, zero Objective-C, zero Python, zero Node.
+
+global mc_rg uchar 128
+global mc_nm uchar 256
+global mc_fn ulong 24
+global mc_cls ulong 16
+global mc_disps uchar 64
+global mc_dcnt uchar 4
+global mc_tok0 uchar 32
+global mc_tok1 uchar 32
+global mc_buf uchar 1024
+global mc_blen ulong 1
+
+text s_cg "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+text s_as "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+text s_sck "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit"
+text s_ak "/System/Library/Frameworks/AppKit.framework/AppKit"
+text s_fn "/System/Library/Frameworks/Foundation.framework/Foundation"
+
+text f_gc "objc_getClass"
+text f_sr "sel_registerName"
+text f_ms "objc_msgSend"
+text f_getenv "getenv"
+text f_disp_list "CGGetActiveDisplayList"
+text f_ev_pid "CGEventPostToPid"
+text f_sc_pre "CGPreflightScreenCaptureAccess"
+text f_ax_trust "AXIsProcessTrusted"
+text f_ax_app "AXUIElementCreateApplication"
+text f_ax_act "AXUIElementPerformAction"
+text f_arc4 "arc4random_buf"
+
+text c_vd "CGVirtualDisplay"
+text c_vdd "CGVirtualDisplayDescriptor"
+text c_vds "CGVirtualDisplaySettings"
+text c_vdm "CGVirtualDisplayMode"
+text c_sc "SCShareableContent"
+text c_str "NSString"
+text c_scr "NSScreen"
+
+text m_alloc "alloc"
+text m_init "init"
+text m_utf "stringWithUTF8String:"
+text m_setnm "setName:"
+text m_setmw "setMaxPixelsWide:"
+text m_setmh "setMaxPixelsHigh:"
+text m_initd "initWithDescriptor:"
+text m_disp_id "displayID"
+
+text s_env_chk "OMEGA_SEATS_MAC_CHECK"
+text s_env_mode "OMEGA_SEATS_MAC_MODE"
+text s_drawer_name "OmegaSeat-Drawer-0"
+text s_hdr "OMEGA-SEATS MACOS ARM64 MACH-O (PURE OMEGA)\n"
+text s_l_fw "  frameworks_loaded: CoreGraphics+ApplicationServices+ScreenCaptureKit+AppKit+Foundation\n"
+text s_l_vd "  CGVirtualDisplay_objc_classes: "
+text s_l_sck "  SCShareableContent_class: "
+text s_l_pid "  CGEventPostToPid_symbol: "
+text s_l_ax "  AXUIElement_symbols: "
+text s_l_disp "  active_displays: "
+text s_l_axp "  accessibility_trusted: "
+text s_l_scp "  screen_capture_preflight: "
+text s_l_drw "  offscreen_drawer_origin_slot0: x=-"
+text s_l_drw2 " y=0 (isolated from physical main display)\n"
+text s_l_grd "  guardrails_cross_seat_and_main_display: PASS\n"
+text s_l_note "  windowserver_boundary: single HID pointer seat on macOS; use AXUIElement/CGEventPostToPid for zero-mouse-theft\n"
+text s_ok "AVAILABLE\n"
+text s_no "UNAVAILABLE\n"
+text s_yes "YES\n"
+text s_nval "NO\n"
+text s_nl "\n"
+text s_pass "OMEGA_SEATS_MAC_CHECK_PASS\n"
+text s_fail "OMEGA_SEATS_MAC_CHECK_FAIL\n"
+text s_vd_id "  provisioned_virtual_display_id: "
+
+fn p64 o ulong v ulong to void
+for i ulong 8
+put mc_rg add o i uchar and shr v mul i ulong 8 ulong 255
+end
+end
+
+fn set_nm s view uchar * to void
+n = len s
+if gt n ulong 250
+n = ulong 250
+end
+for i ulong n bound 256
+put mc_nm i get s i
+end
+put mc_nm n uchar 0
+end
+
+fn dl_open s view uchar * to ulong
+set_nm s
+p64 ulong 0 ulong libptr mc_nm 0 256
+p64 ulong 8 ulong 2
+ret ulong libcall ulong libfn 0 mc_rg 0 128
+end
+
+fn sym s view uchar * to ulong
+set_nm s
+p64 ulong 0 ulong 18446744073709551614
+p64 ulong 8 ulong libptr mc_nm 0 256
+ret ulong libcall ulong libfn 1 mc_rg 0 128
+end
+
+fn ucl s view uchar * to ulong
+set_nm s
+p64 ulong 0 ulong libptr mc_nm 0 256
+ret ulong libcall get mc_fn 0 mc_rg 0 128
+end
+
+fn usl s view uchar * to ulong
+set_nm s
+p64 ulong 0 ulong libptr mc_nm 0 256
+ret ulong libcall get mc_fn 1 mc_rg 0 128
+end
+
+fn umsg0 obj ulong sel ulong to ulong
+p64 ulong 0 obj
+p64 ulong 8 sel
+ret ulong libcall get mc_fn 2 mc_rg 0 128
+end
+
+fn umsg1 obj ulong sel ulong a0 ulong to ulong
+p64 ulong 0 obj
+p64 ulong 8 sel
+p64 ulong 16 a0
+ret ulong libcall get mc_fn 2 mc_rg 0 128
+end
+
+fn mb_reset to void
+put mc_blen 0 ulong 0
+end
+
+fn mb_str s view uchar * to void
+n = len s
+p = get mc_blen 0
+i = ulong 0
+while lt i n bound 512
+if lt p ulong 1020
+put mc_buf p get s i
+p = add p ulong 1
+end
+i = add i ulong 1
+end
+put mc_blen 0 p
+end
+
+fn mb_u64 v ulong to void
+dig = new uchar 24 0
+if eq v ulong 0
+p = get mc_blen 0
+if lt p ulong 1020
+put mc_buf p uchar 48
+put mc_blen 0 add p ulong 1
+end
+ret
+end
+cur = v
+k = ulong 0
+while gt cur ulong 0 bound 24
+put dig k uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+k = add k ulong 1
+end
+p2 = get mc_blen 0
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+if lt p2 ulong 1020
+put mc_buf p2 get dig k
+p2 = add p2 ulong 1
+end
+end
+put mc_blen 0 p2
+end
+
+fn mb_flush fd int to void
+n = get mc_blen 0
+if gt n ulong 0
+w = write fd mc_buf ulong 0 n
+end
+end
+
+fn mac_init_rt to bool
+h0 = dl_open s_cg
+h1 = dl_open s_as
+h2 = dl_open s_sck
+h3 = dl_open s_ak
+h4 = dl_open s_fn
+if or eq h0 ulong 0 or eq h1 ulong 0 or eq h3 ulong 0 eq h4 ulong 0
+ret false
+end
+put mc_fn 0 sym f_gc
+put mc_fn 1 sym f_sr
+put mc_fn 2 sym f_ms
+put mc_fn 3 sym f_getenv
+put mc_fn 4 sym f_disp_list
+put mc_fn 5 sym f_ev_pid
+put mc_fn 6 sym f_sc_pre
+put mc_fn 7 sym f_ax_trust
+put mc_fn 8 sym f_ax_app
+put mc_fn 9 sym f_ax_act
+put mc_fn 10 sym f_arc4
+for i ulong 11
+if eq get mc_fn i ulong 0
+ret false
+end
+end
+put mc_cls 0 ucl c_vd
+put mc_cls 1 ucl c_vdd
+put mc_cls 2 ucl c_vds
+put mc_cls 3 ucl c_vdm
+put mc_cls 4 ucl c_sc
+put mc_cls 5 ucl c_str
+put mc_cls 6 ucl c_scr
+ret true
+end
+
+note Offscreen drawer negative-X offset for virtual agent seat slot (isolates from physical displays)
+fn drawer_neg_x slot ulong width ulong to ulong
+ret mul add slot ulong 1 width
+end
+
+note Refuse targeting human primary display (id==0 or id==main_disp_id)
+fn mac_guard_disp target_id uint main_id uint to bool
+if eq target_id uint 0
+ret false
+end
+if eq target_id main_id
+ret false
+end
+ret true
+end
+
+note Constant-time token check between seat 0 and seat 1 (self-test guardrail)
+fn mac_tokens_match to bool
+diff = ulong 0
+for i ulong 32
+a = ulong get mc_tok0 i
+b = ulong get mc_tok1 i
+diff = or diff xor a b
+end
+ret eq diff ulong 0
+end
+
+fn mac_check_guardrails main_id uint to bool
+p64 ulong 0 ulong libptr mc_tok0 0 32
+p64 ulong 8 ulong 32
+x1 = libcall get mc_fn 10 mc_rg 0 128
+p64 ulong 0 ulong libptr mc_tok1 0 32
+p64 ulong 8 ulong 32
+x2 = libcall get mc_fn 10 mc_rg 0 128
+note Two independent CSPRNG seat tokens must never match
+if mac_tokens_match
+ret false
+end
+note Targeting display 0 or human main display must be refused
+if mac_guard_disp uint 0 main_id
+ret false
+end
+if mac_guard_disp main_id main_id
+ret false
+end
+note Targeting a distinct virtual display ID must be allowed
+if not mac_guard_disp add main_id uint 100 main_id
+ret false
+end
+ret true
+end
+
+fn mac_get_env s view uchar * to bool
+set_nm s
+p64 ulong 0 ulong libptr mc_nm 0 256
+ev = ulong libcall get mc_fn 3 mc_rg 0 128
+ret ne ev ulong 0
+end
+
+note Optional live CGVirtualDisplay creation attempt when OMEGA_SEATS_MAC_MODE is set
+fn mac_try_drawer to ulong
+if or eq get mc_cls 0 ulong 0 eq get mc_cls 1 ulong 0
+ret ulong 0
+end
+desc = umsg0 umsg0 get mc_cls 1 usl m_alloc usl m_init
+if eq desc ulong 0
+ret ulong 0
+end
+set_nm s_drawer_name
+ns = umsg1 get mc_cls 5 usl m_utf ulong libptr mc_nm 0 256
+x1 = umsg1 desc usl m_setnm ns
+x2 = umsg1 desc usl m_setmw ulong 1280
+x3 = umsg1 desc usl m_setmh ulong 720
+vd = umsg1 umsg0 get mc_cls 0 usl m_alloc usl m_initd desc
+if eq vd ulong 0
+ret ulong 0
+end
+ret umsg0 vd usl m_disp_id
+end
+
+fn read_mc_u32_disps off ulong to uint
+b0 = ulong get mc_disps off
+b1 = shl ulong get mc_disps add off ulong 1 ulong 8
+b2 = shl ulong get mc_disps add off ulong 2 ulong 16
+b3 = shl ulong get mc_disps add off ulong 3 ulong 24
+ret uint or or b0 b1 or b2 b3
+end
+
+fn read_mc_dcnt to ulong
+b0 = ulong get mc_dcnt 0
+b1 = shl ulong get mc_dcnt 1 ulong 8
+b2 = shl ulong get mc_dcnt 2 ulong 16
+b3 = shl ulong get mc_dcnt 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn main to int
+if not mac_init_rt
+w0 = write int 2 s_fail ulong 0 len s_fail
+ret int 2
+end
+note Query live active displays via CGGetActiveDisplayList(16, &mc_disps, &mc_dcnt)
+for zi ulong 4
+put mc_dcnt zi uchar 0
+put mc_disps zi uchar 0
+end
+put mc_disps 0 uchar 1
+p64 ulong 0 ulong 16
+p64 ulong 8 ulong libptr mc_disps 0 64
+p64 ulong 16 ulong libptr mc_dcnt 0 4
+cg_err = libcall get mc_fn 4 mc_rg 0 128
+dcnt = read_mc_dcnt
+main_id = read_mc_u32_disps ulong 0
+
+note Live permission probes (read-only, zero UI prompt)
+ax_ok = libcall get mc_fn 7 mc_rg 0 128
+sc_ok = libcall get mc_fn 6 mc_rg 0 128
+
+if not mac_check_guardrails main_id
+w1 = write int 2 s_fail ulong 0 len s_fail
+ret int 3
+end
+
+vd_ok = and ne get mc_cls 0 ulong 0 and ne get mc_cls 1 ulong 0 and ne get mc_cls 2 ulong 0 ne get mc_cls 3 ulong 0
+sck_ok = ne get mc_cls 4 ulong 0
+dx0 = drawer_neg_x ulong 0 ulong 1280
+
+mb_reset
+mb_str s_hdr
+mb_str s_l_fw
+mb_str s_l_vd
+if vd_ok
+mb_str s_ok
+else
+mb_str s_no
+end
+mb_str s_l_sck
+if sck_ok
+mb_str s_ok
+else
+mb_str s_no
+end
+mb_str s_l_pid
+mb_str s_ok
+mb_str s_l_ax
+mb_str s_ok
+mb_str s_l_disp
+mb_u64 dcnt
+mb_str s_nl
+mb_str s_l_axp
+if ne ax_ok long 0
+mb_str s_yes
+else
+mb_str s_nval
+end
+mb_str s_l_scp
+if ne sc_ok long 0
+mb_str s_yes
+else
+mb_str s_nval
+end
+mb_str s_l_drw
+mb_u64 dx0
+mb_str s_l_drw2
+mb_str s_l_grd
+mb_str s_l_note
+mb_flush int 1
+
+if mac_get_env s_env_mode
+did = mac_try_drawer
+mb_reset
+mb_str s_vd_id
+mb_u64 did
+mb_str s_nl
+mb_flush int 1
+end
+
+if mac_get_env s_env_chk
+w2 = write int 1 s_pass ulong 0 len s_pass
+end
+ret int 0
+end

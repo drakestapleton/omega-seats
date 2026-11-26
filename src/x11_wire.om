@@ -1,0 +1,561 @@
+note omega-seats src/x11_wire.om: pure-Omega X11 Core + XTEST + GetImage wire client over AF_UNIX
+note Zero libX11, zero xdotool, zero scrot. Authenticates with per-seat CSPRNG MIT-MAGIC-COOKIE-1.
+
+fn xbuf_u16_le off ulong v ulong to void
+put tmp_xbuf off uchar and v ulong 255
+put tmp_xbuf add off ulong 1 uchar and shr v ulong 8 ulong 255
+end
+
+fn xbuf_u32_le off ulong v ulong to void
+put tmp_xbuf off uchar and v ulong 255
+put tmp_xbuf add off ulong 1 uchar and shr v ulong 8 ulong 255
+put tmp_xbuf add off ulong 2 uchar and shr v ulong 16 ulong 255
+put tmp_xbuf add off ulong 3 uchar and shr v ulong 24 ulong 255
+end
+
+fn xbuf_u16_be off ulong v ulong to void
+put tmp_xbuf off uchar and shr v ulong 8 ulong 255
+put tmp_xbuf add off ulong 1 uchar and v ulong 255
+end
+
+fn xbuf_get_u16_le off ulong to ulong
+b0 = ulong get tmp_xbuf off
+b1 = shl ulong get tmp_xbuf add off ulong 1 ulong 8
+ret or b0 b1
+end
+
+fn xbuf_get_i16_le off ulong to long
+u = xbuf_get_u16_le off
+if ge u ulong 32768
+ret sub long u long 65536
+end
+ret long u
+end
+
+fn xbuf_get_u32_le off ulong to ulong
+b0 = ulong get tmp_xbuf off
+b1 = shl ulong get tmp_xbuf add off ulong 1 ulong 8
+b2 = shl ulong get tmp_xbuf add off ulong 2 ulong 16
+b3 = shl ulong get tmp_xbuf add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn xbuf_send_all fd int n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+k = sendmsg fd tmp_xbuf done sub n done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+fn xbuf_recv_exact fd int off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 65536
+wi = waitio fd int 1 long 4000000000
+if le wi long 0
+ret false
+end
+k = recv fd tmp_xbuf add off done sub n done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+note Discard n bytes from X11 socket
+fn x11_drain fd int n ulong to bool
+rem_b = n
+while gt rem_b ulong 0 bound 4096
+chunk = rem_b
+if gt chunk ulong 4096
+chunk = ulong 4096
+end
+if not xbuf_recv_exact fd ulong 0 chunk
+ret false
+end
+rem_b = sub rem_b chunk
+end
+ret true
+end
+
+note Read next X11 Reply (type==1), skipping any asynchronous events (type>=2)
+fn x11_read_reply fd int to bool
+tries = ulong 0
+while lt tries ulong 64 bound 64
+if not xbuf_recv_exact fd ulong 0 ulong 32
+ret false
+end
+rtype = get tmp_xbuf 0
+if eq rtype uchar 1
+ret true
+end
+if eq rtype uchar 0
+ret false
+end
+tries = add tries ulong 1
+end
+ret false
+end
+
+fn x11_fmt_disp_tmp disp ulong to ulong
+dig = new uchar 16 0
+cur = disp
+dlen = ulong 0
+if eq cur ulong 0
+put dig 0 uchar 48
+dlen = ulong 1
+else
+while gt cur ulong 0 bound 16
+put dig dlen uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+dlen = add dlen ulong 1
+end
+end
+put tmp_val_len 0 dlen
+i = ulong 0
+while lt i dlen bound 16
+put tmp_val i get dig sub sub dlen ulong 1 i
+i = add i ulong 1
+end
+ret dlen
+end
+
+fn x11_build_xauth_bytes slot ulong dlen ulong to ulong
+p = ulong 0
+xbuf_u16_be p ulong 65535
+p = add p ulong 2
+xbuf_u16_be p ulong 0
+p = add p ulong 2
+xbuf_u16_be p dlen
+p = add p ulong 2
+j = ulong 0
+while lt j dlen bound 16
+ch = get tmp_val j
+put tmp_xbuf p ch
+p = add p ulong 1
+j = add j ulong 1
+end
+xbuf_u16_be p len t_mit_cookie
+p = add p ulong 2
+m = ulong 0
+while lt m len t_mit_cookie bound 32
+put tmp_xbuf p get t_mit_cookie m
+p = add p ulong 1
+m = add m ulong 1
+end
+xbuf_u16_be p ulong 16
+p = add p ulong 2
+cbase = mul slot SEAT_COOKIE_STRIDE
+for k ulong 16
+ck = get s_x_cookies add cbase k
+put tmp_xbuf p ck
+p = add p ulong 1
+end
+ret p
+end
+
+note Generate 16-byte CSPRNG MIT-MAGIC-COOKIE-1 and write binary .Xauthority (mode 0600)
+fn x11_write_xauth slot ulong disp ulong to bool
+cbase = mul slot SEAT_COOKIE_STRIDE
+kr = random s_x_cookies cbase ulong 16 int 0
+if ne kr long 16
+ret false
+end
+dlen = x11_fmt_disp_tmp disp
+blen = x11_build_xauth_bytes slot dlen
+tp_reset
+tp_rt_dir
+tp_str t_slash
+tp_str t_xauth_pfx
+tp_u64 slot
+plen = get tmp_path_len 0
+abase = mul slot SEAT_XAUTH_STRIDE
+a = ulong 0
+while lt a plen bound 128
+ch = get tmp_path a
+put s_x_auth_paths add abase a ch
+a = add a ulong 1
+end
+put s_x_auth_len slot plen
+fd = fopen tmp_path ulong 0 plen int 524866 int 384
+if lt fd long 0
+ret false
+end
+w = write int fd tmp_xbuf ulong 0 blen
+cl = fclose int fd
+ret eq w long blen
+end
+
+fn x11_map_ks0 kbase ulong kc ulong ks0 ulong to void
+kcb = uchar and kc ulong 255
+if and ge ks0 ulong 32 le ks0 ulong 126
+if eq get s_x_kmap_kc add kbase ks0 uchar 0
+put s_x_kmap_kc add kbase ks0 kcb
+put s_x_kmap_sh add kbase ks0 uchar 0
+end
+end
+if eq ks0 ulong 0xff0d
+put s_x_kmap_kc add kbase ulong 10 kcb
+end
+if eq ks0 ulong 0xff09
+put s_x_kmap_kc add kbase ulong 9 kcb
+end
+if eq ks0 ulong 0xff1b
+put s_x_kmap_kc add kbase ulong 27 kcb
+end
+if eq ks0 ulong 0xff08
+put s_x_kmap_kc add kbase ulong 8 kcb
+end
+if eq ks0 ulong 0xffe1
+put s_x_kmap_kc add kbase ulong 1 kcb
+end
+end
+
+fn x11_map_ks1 kbase ulong kc ulong ks1 ulong to void
+if and ge ks1 ulong 32 le ks1 ulong 126
+if eq get s_x_kmap_kc add kbase ks1 uchar 0
+put s_x_kmap_kc add kbase ks1 uchar and kc ulong 255
+put s_x_kmap_sh add kbase ks1 uchar 1
+end
+end
+end
+
+fn x11_parse_keymap slot ulong min_kc ulong cnt ulong rbytes ulong to void
+kspk = get s_x_kspk slot
+kbase = mul slot ulong 256
+kc_i = ulong 0
+while lt kc_i cnt bound 256
+kc = add min_kc kc_i
+if ge kspk ulong 1
+off0 = mul mul kc_i kspk ulong 4
+if le add off0 ulong 4 rbytes
+x11_map_ks0 kbase kc xbuf_get_u32_le off0
+end
+end
+if ge kspk ulong 2
+off1 = mul add mul kc_i kspk ulong 1 ulong 4
+if le add off1 ulong 4 rbytes
+x11_map_ks1 kbase kc xbuf_get_u32_le off1
+end
+end
+kc_i = add kc_i ulong 1
+end
+end
+
+note Populate ASCII -> (keycode, shift) map via X11 GetKeyboardMapping (opcode 101)
+fn x11_load_keymap slot ulong fd int to bool
+min_kc = get s_x_min_kc slot
+max_kc = get s_x_max_kc slot
+if or lt max_kc min_kc gt sub max_kc min_kc ulong 250
+ret false
+end
+cnt = add sub max_kc min_kc ulong 1
+kbase = mul slot ulong 256
+for z ulong 256
+put s_x_kmap_kc add kbase z uchar 0
+put s_x_kmap_sh add kbase z uchar 0
+end
+put tmp_xbuf 0 uchar 101
+put tmp_xbuf 1 uchar 0
+xbuf_u16_le ulong 2 ulong 2
+put tmp_xbuf 4 uchar and min_kc ulong 255
+put tmp_xbuf 5 uchar and cnt ulong 255
+put tmp_xbuf 6 uchar 0
+put tmp_xbuf 7 uchar 0
+if not xbuf_send_all fd ulong 8
+ret false
+end
+if not x11_read_reply fd
+ret false
+end
+put s_x_kspk slot ulong get tmp_xbuf 1
+rbytes = mul xbuf_get_u32_le ulong 4 ulong 4
+if gt rbytes ulong 32768
+okd = x11_drain fd rbytes
+ret false
+end
+if not xbuf_recv_exact fd ulong 0 rbytes
+ret false
+end
+x11_parse_keymap slot min_kc cnt rbytes
+ret true
+end
+
+fn x11_send_setup slot ulong fd int to bool
+for z ulong 48
+put tmp_xbuf z uchar 0
+end
+put tmp_xbuf 0 uchar 108
+xbuf_u16_le ulong 2 ulong 11
+xbuf_u16_le ulong 4 ulong 0
+xbuf_u16_le ulong 6 ulong 18
+xbuf_u16_le ulong 8 ulong 16
+m = ulong 0
+while lt m ulong 18 bound 18
+put tmp_xbuf add ulong 12 m get t_mit_cookie m
+m = add m ulong 1
+end
+cbase = mul slot SEAT_COOKIE_STRIDE
+for k ulong 16
+ck = get s_x_cookies add cbase k
+put tmp_xbuf add ulong 32 k ck
+end
+ret xbuf_send_all fd ulong 48
+end
+
+fn x11_query_xtest slot ulong fd int to bool
+for z ulong 16
+put tmp_xbuf z uchar 0
+end
+put tmp_xbuf 0 uchar 98
+xbuf_u16_le ulong 2 ulong 4
+xbuf_u16_le ulong 4 ulong 5
+for xi ulong 5
+put tmp_xbuf add ulong 8 xi get t_xtest_name xi
+end
+if not xbuf_send_all fd ulong 16
+ret false
+end
+if not x11_read_reply fd
+ret false
+end
+if ne get tmp_xbuf 8 uchar 1
+ret false
+end
+put s_x_xtest_op slot ulong get tmp_xbuf 9
+ret true
+end
+
+note Connect to X11 Unix socket /tmp/.X11-unix/X<disp>, authenticate, discover XTEST & keymap
+fn x11_connect_seat slot ulong disp ulong to bool
+tp_reset
+tp_str t_xunix_pfx
+tp_u64 disp
+salen = build_unix_sa_from_tp
+if eq salen ulong 0
+ret false
+end
+fd = socknew int 1 int 524289 int 0
+if lt fd long 0
+ret false
+end
+if ne connect int fd tmp_sa ulong 0 salen long 0
+cl = fclose int fd
+ret false
+end
+if not x11_send_setup slot int fd
+cl2 = fclose int fd
+ret false
+end
+if not xbuf_recv_exact int fd ulong 0 ulong 8
+cl3 = fclose int fd
+ret false
+end
+if ne get tmp_xbuf 0 uchar 1
+cl4 = fclose int fd
+ret false
+end
+add_bytes = mul xbuf_get_u16_le ulong 6 ulong 4
+if or lt add_bytes ulong 40 gt add_bytes ulong 65000
+cl5 = fclose int fd
+ret false
+end
+if not xbuf_recv_exact int fd ulong 0 add_bytes
+cl6 = fclose int fd
+ret false
+end
+vlen = xbuf_get_u16_le ulong 16
+nfmt = ulong get tmp_xbuf 21
+put s_x_min_kc slot ulong get tmp_xbuf 26
+put s_x_max_kc slot ulong get tmp_xbuf 27
+scr_off = add add ulong 32 pad4 vlen mul nfmt ulong 8
+if gt add scr_off ulong 24 add_bytes
+cl7 = fclose int fd
+ret false
+end
+put s_x_root slot uint xbuf_get_u32_le scr_off
+if not x11_query_xtest slot int fd
+cl8 = fclose int fd
+ret false
+end
+put s_x_fd slot int fd
+km = x11_load_keymap slot int fd
+ret true
+end
+
+note Send 36-byte XTEST FakeInput request (ev_type: 2=KeyPress, 3=KeyRel, 4=BtnPress, 5=BtnRel, 6=Motion)
+fn x11_fake_input slot ulong ev_type ulong detail ulong rx ulong ry ulong to bool
+fd = get s_x_fd slot
+if lt fd int 0
+ret false
+end
+xop = get s_x_xtest_op slot
+for z ulong 36
+put tmp_xbuf z uchar 0
+end
+put tmp_xbuf 0 uchar and xop ulong 255
+put tmp_xbuf 1 uchar 2
+xbuf_u16_le ulong 2 ulong 9
+put tmp_xbuf 4 uchar and ev_type ulong 255
+put tmp_xbuf 5 uchar and detail ulong 255
+xbuf_u32_le ulong 12 ulong get s_x_root slot
+xbuf_u16_le ulong 24 rx
+xbuf_u16_le ulong 26 ry
+ret xbuf_send_all fd ulong 36
+end
+
+note Move virtual mouse on X11 seat via XTEST MotionNotify + sync via QueryPointer
+fn x11_seat_move slot ulong x ulong y ulong to bool
+if not x11_fake_input slot ulong 6 ulong 0 x y
+ret false
+end
+put s_ptr_x slot x
+put s_ptr_y slot y
+put s_events slot add get s_events slot ulong 1
+ret true
+end
+
+note Click virtual mouse on X11 seat via XTEST ButtonPress + ButtonRelease
+fn x11_seat_click slot ulong btn ulong to bool
+if not x11_fake_input slot ulong 4 btn ulong 0 ulong 0
+ret false
+end
+if not x11_fake_input slot ulong 5 btn ulong 0 ulong 0
+ret false
+end
+put s_events slot add get s_events slot ulong 2
+ret true
+end
+
+note Query live pointer coordinates directly from Xvfb via X11 QueryPointer (opcode 38)
+fn x11_query_pointer slot ulong to bool
+fd = get s_x_fd slot
+if lt fd int 0
+ret false
+end
+put tmp_xbuf 0 uchar 38
+put tmp_xbuf 1 uchar 0
+xbuf_u16_le ulong 2 ulong 2
+xbuf_u32_le ulong 4 ulong get s_x_root slot
+if not xbuf_send_all fd ulong 8
+ret false
+end
+if not x11_read_reply fd
+ret false
+end
+rx = xbuf_get_i16_le ulong 20
+ry = xbuf_get_i16_le ulong 22
+msk = xbuf_get_u16_le ulong 28
+if ge rx long 0
+put s_ptr_x slot ulong rx
+end
+if ge ry long 0
+put s_ptr_y slot ulong ry
+end
+put s_ptr_btn slot msk
+ret true
+end
+
+note Type text from tmp_val[0..tmp_val_len) into X11 seat using live keymap + XTEST FakeInput
+fn x11_seat_type slot ulong to bool
+kbase = mul slot ulong 256
+sh_kc = ulong get s_x_kmap_kc add kbase ulong 1
+n = get tmp_val_len 0
+i = ulong 0
+while lt i n bound 1024
+ch = ulong get tmp_val i
+kc = ulong get s_x_kmap_kc add kbase ch
+sh = get s_x_kmap_sh add kbase ch
+if ne kc ulong 0
+if and ne sh uchar 0 ne sh_kc ulong 0
+ok1 = x11_fake_input slot ulong 2 sh_kc ulong 0 ulong 0
+end
+ok2 = x11_fake_input slot ulong 2 kc ulong 0 ulong 0
+ok3 = x11_fake_input slot ulong 3 kc ulong 0 ulong 0
+if and ne sh uchar 0 ne sh_kc ulong 0
+ok4 = x11_fake_input slot ulong 3 sh_kc ulong 0 ulong 0
+end
+put s_key_last slot kc
+put s_events slot add get s_events slot ulong 2
+end
+i = add i ulong 1
+end
+ret true
+end
+
+fn x11_recv_scan xfd int row_bytes ulong to bool
+done = ulong 0
+while lt done row_bytes bound 32768
+wi = waitio xfd int 1 long 4000000000
+if le wi long 0
+ret false
+end
+k = recv xfd tmp_fb_scan done sub row_bytes done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+fn x11_fetch_row slot ulong xfd int y ulong w ulong to bool
+row_bytes = mul w ulong 4
+put tmp_xbuf 0 uchar 73
+put tmp_xbuf 1 uchar 2
+xbuf_u16_le ulong 2 ulong 5
+xbuf_u32_le ulong 4 ulong get s_x_root slot
+xbuf_u16_le ulong 8 ulong 0
+xbuf_u16_le ulong 10 y
+xbuf_u16_le ulong 12 w
+xbuf_u16_le ulong 14 ulong 1
+xbuf_u32_le ulong 16 ulong 0xffffffff
+if not xbuf_send_all xfd ulong 20
+ret false
+end
+if not x11_read_reply xfd
+ret false
+end
+rbytes = mul xbuf_get_u32_le ulong 4 ulong 4
+if lt rbytes row_bytes
+ret false
+end
+if not x11_recv_scan xfd row_bytes
+ret false
+end
+if gt rbytes row_bytes
+ret x11_drain xfd sub rbytes row_bytes
+end
+ret true
+end
+
+note Capture live X11 seat framebuffer row-by-row via GetImage (opcode 73) -> streaming PNG!
+fn x11_write_png slot ulong out_fd int is_sock bool to bool
+xfd = get s_x_fd slot
+if lt xfd int 0
+ret false
+end
+w = get s_width slot
+h = get s_height slot
+if not png_write_header out_fd is_sock w h
+ret false
+end
+y = ulong 0
+while lt y h bound 8192
+if not x11_fetch_row slot xfd y w
+ret false
+end
+bgrx_to_rgb_row w
+if not png_write_rgb_row out_fd is_sock w eq add y ulong 1 h
+ret false
+end
+y = add y ulong 1
+end
+ret png_write_iend out_fd is_sock
+end

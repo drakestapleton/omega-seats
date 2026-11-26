@@ -1,0 +1,403 @@
+note omega-seats src/proc.om: isolated per-seat process launcher (Xvfb + host apps via fork/execenv)
+
+fn ex_argv_reset to void
+put tmp_exec_argv 0 uchar 0
+put tmp_exec_argv 1 uchar 0
+put tmp_exec_argv_len 0 ulong 2
+end
+
+fn ex_argv_inc to void
+cnt = or ulong get tmp_exec_argv 0 shl ulong get tmp_exec_argv 1 ulong 8
+cnt = add cnt ulong 1
+put tmp_exec_argv 0 uchar and cnt ulong 255
+put tmp_exec_argv 1 uchar and shr cnt ulong 8 ulong 255
+end
+
+fn ex_argv_add s view uchar * to void
+n = len s
+pos = get tmp_exec_argv_len 0
+if gt add add pos n ulong 2 ulong 4000
+ret
+end
+put tmp_exec_argv pos uchar and n ulong 255
+put tmp_exec_argv add pos ulong 1 uchar and shr n ulong 8 ulong 255
+pos = add pos ulong 2
+i = ulong 0
+while lt i n bound 2048
+put tmp_exec_argv add pos i get s i
+i = add i ulong 1
+end
+put tmp_exec_argv_len 0 add pos n
+ex_argv_inc
+end
+
+fn ex_argv_add_tp to void
+n = get tmp_path_len 0
+pos = get tmp_exec_argv_len 0
+if gt add add pos n ulong 2 ulong 4000
+ret
+end
+put tmp_exec_argv pos uchar and n ulong 255
+put tmp_exec_argv add pos ulong 1 uchar and shr n ulong 8 ulong 255
+pos = add pos ulong 2
+i = ulong 0
+while lt i n bound 256
+put tmp_exec_argv add pos i get tmp_path i
+i = add i ulong 1
+end
+put tmp_exec_argv_len 0 add pos n
+ex_argv_inc
+end
+
+fn ex_argv_add_cmd to void
+n = get tmp_cmd_len 0
+pos = get tmp_exec_argv_len 0
+if gt add add pos n ulong 2 ulong 4000
+ret
+end
+put tmp_exec_argv pos uchar and n ulong 255
+put tmp_exec_argv add pos ulong 1 uchar and shr n ulong 8 ulong 255
+pos = add pos ulong 2
+i = ulong 0
+while lt i n bound 2048
+put tmp_exec_argv add pos i get tmp_cmd i
+i = add i ulong 1
+end
+put tmp_exec_argv_len 0 add pos n
+ex_argv_inc
+end
+
+fn ex_envp_reset to void
+put tmp_exec_envp 0 uchar 0
+put tmp_exec_envp 1 uchar 0
+put tmp_exec_envp_len 0 ulong 2
+end
+
+fn ex_envp_inc to void
+cnt = or ulong get tmp_exec_envp 0 shl ulong get tmp_exec_envp 1 ulong 8
+cnt = add cnt ulong 1
+put tmp_exec_envp 0 uchar and cnt ulong 255
+put tmp_exec_envp 1 uchar and shr cnt ulong 8 ulong 255
+end
+
+fn ex_envp_add s view uchar * to void
+n = len s
+pos = get tmp_exec_envp_len 0
+if gt add add pos n ulong 2 ulong 4000
+ret
+end
+put tmp_exec_envp pos uchar and n ulong 255
+put tmp_exec_envp add pos ulong 1 uchar and shr n ulong 8 ulong 255
+pos = add pos ulong 2
+i = ulong 0
+while lt i n bound 1024
+put tmp_exec_envp add pos i get s i
+i = add i ulong 1
+end
+put tmp_exec_envp_len 0 add pos n
+ex_envp_inc
+end
+
+fn ex_envp_add_tp to void
+n = get tmp_path_len 0
+pos = get tmp_exec_envp_len 0
+if gt add add pos n ulong 2 ulong 4000
+ret
+end
+put tmp_exec_envp pos uchar and n ulong 255
+put tmp_exec_envp add pos ulong 1 uchar and shr n ulong 8 ulong 255
+pos = add pos ulong 2
+i = ulong 0
+while lt i n bound 256
+put tmp_exec_envp add pos i get tmp_path i
+i = add i ulong 1
+end
+put tmp_exec_envp_len 0 add pos n
+ex_envp_inc
+end
+
+text t_xv_screen "-screen"
+text t_xv_zero "0"
+text t_xv_x "x"
+text t_xv_d24 "x24"
+text t_xv_auth "-auth"
+text t_xv_nolist "-nolisten"
+text t_xv_tcp "tcp"
+text t_xv_noreset "-noreset"
+text t_xv_ext "-extension"
+text t_xv_glx "GLX"
+text t_dev_null "/dev/null"
+text t_home_fallback "HOME=/tmp"
+
+note Probe whether display number `disp` is unused (neither lock file nor unix socket exists)
+fn xdisp_is_free disp ulong to bool
+if not guard_xdisp_safe disp
+ret false
+end
+tp_reset
+tp_str t_xunix_pfx
+tp_u64 disp
+a1 = faccess tmp_path ulong 0 get tmp_path_len 0 int 0
+if eq a1 long 0
+ret false
+end
+tp_reset
+tp_str t_xlock_pfx
+tp_u64 disp
+tp_str t_xlock_sfx
+a2 = faccess tmp_path ulong 0 get tmp_path_len 0 int 0
+if eq a2 long 0
+ret false
+end
+ret true
+end
+
+note Allocate next safe free X display number >= MIN_SAFE_XDISP (90)
+fn xdisp_alloc to ulong
+start = get g_next_xdisp 0
+d = start
+tries = ulong 0
+while lt tries ulong 128 bound 128
+if xdisp_is_free d
+put g_next_xdisp 0 add d ulong 1
+ret d
+end
+d = add d ulong 1
+tries = add tries ulong 1
+end
+ret ulong 0
+end
+
+fn child_exec_detached to void
+dn = fopen t_dev_null ulong 0 len t_dev_null int 2 int 0
+if ge dn long 0
+d0 = dupfd int dn int 0 int 0
+d1 = dupfd int dn int 1 int 0
+d2 = dupfd int dn int 2 int 0
+cl = fclose int dn
+end
+er = execenv tmp_exec_argv ulong 0 get tmp_exec_argv_len 0 tmp_exec_envp ulong 0 get tmp_exec_envp_len 0
+exit 127
+end
+
+fn x11_build_xvfb_argv slot ulong disp ulong w ulong h ulong to void
+ex_argv_reset
+ex_argv_add t_xvfb_bin
+tp_reset
+tp_str t_colon
+tp_u64 disp
+ex_argv_add_tp
+ex_argv_add t_xv_screen
+ex_argv_add t_xv_zero
+tp_reset
+tp_u64 w
+tp_str t_xv_x
+tp_u64 h
+tp_str t_xv_d24
+ex_argv_add_tp
+ex_argv_add t_xv_auth
+tp_reset
+alen = get s_x_auth_len slot
+abase = mul slot SEAT_XAUTH_STRIDE
+i = ulong 0
+while lt i alen bound 128
+tp_byte get s_x_auth_paths add abase i
+i = add i ulong 1
+end
+ex_argv_add_tp
+ex_argv_add t_xv_nolist
+ex_argv_add t_xv_tcp
+ex_argv_add t_xv_noreset
+ex_argv_add t_xv_ext
+ex_argv_add t_xv_glx
+ex_envp_reset
+ex_envp_add t_env_path
+ex_envp_add t_home_fallback
+end
+
+note Spawn isolated Xvfb for seat `slot` and wait until its socket accepts authenticated X11 Setup
+fn x11_seat_spawn slot ulong w ulong h ulong to bool
+disp = xdisp_alloc
+if eq disp ulong 0
+ret false
+end
+if not x11_write_xauth slot disp
+ret false
+end
+x11_build_xvfb_argv slot disp w h
+pid = fork
+if lt pid long 0
+ret false
+end
+if eq pid long 0
+child_exec_detached
+end
+put s_x_disp slot disp
+put s_x_pid slot int pid
+tries = ulong 0
+while lt tries ulong 40 bound 40
+sl = sleepns long 50000000
+if x11_connect_seat slot disp
+ret true
+end
+tries = add tries ulong 1
+end
+kp = killpid int pid int 9
+wp = waitpid int pid tmp_wst ulong 0 ulong 4 int 0
+put s_x_pid slot int 0
+ret false
+end
+
+note Terminate Xvfb and unlink .Xauthority for seat `slot`
+fn x11_seat_close slot ulong to void
+xfd = get s_x_fd slot
+if ge xfd int 0
+cl = fclose xfd
+put s_x_fd slot int -1
+end
+xpid = get s_x_pid slot
+if gt xpid int 0
+k1 = killpid xpid int 15
+sl = sleepns long 30000000
+w1 = waitpid xpid tmp_wst ulong 0 ulong 4 int 1
+if le w1 long 0
+k2 = killpid xpid int 9
+w2 = waitpid xpid tmp_wst ulong 0 ulong 4 int 0
+end
+put s_x_pid slot int 0
+end
+alen = get s_x_auth_len slot
+if gt alen ulong 0
+abase = mul slot SEAT_XAUTH_STRIDE
+i = ulong 0
+while lt i alen bound 128
+put tmp_path i get s_x_auth_paths add abase i
+i = add i ulong 1
+end
+ul = unlink tmp_path ulong 0 alen
+put s_x_auth_len slot ulong 0
+end
+end
+
+note Register a launched child process with seat `slot`
+fn proc_track slot ulong pid int to void
+for i ulong 64
+if eq get proc_active i ulong 0
+put proc_active i ulong 1
+put proc_seat i slot
+put proc_pid i pid
+ret
+end
+end
+end
+
+note Non-blocking zombie reaper
+fn proc_reap_all to void
+k = ulong 0
+while lt k ulong 16 bound 16
+w = waitpid int -1 tmp_wst ulong 0 ulong 4 int 1
+if le w long 0
+break
+end
+for i ulong 64
+if ne get proc_active i ulong 0
+if eq get proc_pid i int w
+put proc_active i ulong 0
+put proc_pid i int 0
+end
+end
+end
+k = add k ulong 1
+end
+end
+
+note Terminate all host apps launched inside seat `slot`
+fn proc_kill_seat slot ulong to void
+for i ulong 64
+if ne get proc_active i ulong 0
+if eq get proc_seat i slot
+p = get proc_pid i
+if gt p int 0
+k1 = killpid p int 15
+end
+end
+end
+end
+sl = sleepns long 20000000
+for j ulong 64
+if ne get proc_active j ulong 0
+if eq get proc_seat j slot
+p2 = get proc_pid j
+if gt p2 int 0
+w = waitpid p2 tmp_wst ulong 0 ulong 4 int 1
+if le w long 0
+k2 = killpid p2 int 9
+w2 = waitpid p2 tmp_wst ulong 0 ulong 4 int 0
+end
+end
+put proc_active j ulong 0
+put proc_pid j int 0
+end
+end
+end
+end
+
+note Launch a host command (already in tmp_cmd[0..tmp_cmd_len)) inside seat `slot`
+note Sets WAYLAND_DISPLAY + XDG_RUNTIME_DIR (for Wayland seats) or DISPLAY + XAUTHORITY (for X11 seats)
+fn seat_launch_cmd slot ulong to long
+if eq get tmp_cmd_len 0 ulong 0
+ret long -1
+end
+ex_argv_reset
+ex_argv_add t_sh_bin
+ex_argv_add t_sh_c
+ex_argv_add_cmd
+
+ex_envp_reset
+ex_envp_add t_env_path
+ex_envp_add t_home_fallback
+
+tp_reset
+tp_str t_env_seat_pfx
+tp_u64 slot
+ex_envp_add_tp
+
+tp_reset
+tp_str t_env_xrt_pfx
+tp_rt_dir
+ex_envp_add_tp
+
+bk = get s_backend slot
+if eq bk BACKEND_WAYLAND
+tp_reset
+tp_str t_env_wdisp_pfx
+tp_str t_agent_pfx
+tp_u64 slot
+ex_envp_add_tp
+else
+tp_reset
+tp_str t_env_disp_pfx
+tp_u64 get s_x_disp slot
+ex_envp_add_tp
+tp_reset
+tp_str t_env_xauth_pfx
+alen = get s_x_auth_len slot
+abase = mul slot SEAT_XAUTH_STRIDE
+i = ulong 0
+while lt i alen bound 128
+tp_byte get s_x_auth_paths add abase i
+i = add i ulong 1
+end
+ex_envp_add_tp
+end
+
+pid = fork
+if lt pid long 0
+ret long -2
+end
+if eq pid long 0
+child_exec_detached
+end
+proc_track slot int pid
+ret pid
+end

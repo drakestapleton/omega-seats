@@ -1,0 +1,146 @@
+note omega-seats aienux/seat_slab.om: Tier 3 Aienux native multi-seat SLAB framebuffer model
+note Pure OM-2 kernel-model unit aligned with omega-mv/aienux/capability/ and aienux/allen/surface.om.
+note Enforces 64-bit generation capability authority, W^X (RW_NX only), bounds confinement, and dirty-rect tracking.
+
+const ASLAB_MAX ulong 16
+const ASLAB_RW_NX ulong 1
+const ASLAB_RWX ulong 7
+const ASLAB_OK ulong 0
+const ASLAB_ERR_BAD_SEAT ulong 1
+const ASLAB_ERR_STALE_CAP ulong 2
+const ASLAB_ERR_WX_VIOLATION ulong 3
+const ASLAB_ERR_BOUNDS ulong 4
+const ASLAB_ERR_BAD_DIM ulong 5
+
+global aslab_active ulong 16
+global aslab_cap_id ulong 16
+global aslab_cap_gen ulong 16
+global aslab_w ulong 16
+global aslab_h ulong 16
+global aslab_stride ulong 16
+global aslab_phys ulong 16
+global aslab_flags ulong 16
+global aslab_seq ulong 16
+global aslab_dx0 ulong 16
+global aslab_dy0 ulong 16
+global aslab_dx1 ulong 16
+global aslab_dy1 ulong 16
+global aslab_dirty ulong 16
+
+fn aslab_init to void
+for i ulong 16
+put aslab_active i ulong 0
+put aslab_cap_id i ulong 0
+put aslab_cap_gen i ulong 0
+put aslab_w i ulong 0
+put aslab_h i ulong 0
+put aslab_stride i ulong 0
+put aslab_phys i ulong 0
+put aslab_flags i ulong 0
+put aslab_seq i ulong 0
+put aslab_dirty i ulong 0
+end
+end
+
+note Provision a SLAB framebuffer for Aienux seat `seat` with capability (cap_id, cap_gen)
+fn aslab_create seat ulong cap_id ulong cap_gen ulong w ulong h ulong flags ulong to ulong
+if ge seat ASLAB_MAX
+ret ASLAB_ERR_BAD_SEAT
+end
+if ne flags ASLAB_RW_NX
+ret ASLAB_ERR_WX_VIOLATION
+end
+if or lt w ulong 64 or lt h ulong 64 or gt w ulong 7680 gt h ulong 4320
+ret ASLAB_ERR_BAD_DIM
+end
+if eq cap_gen ulong 0
+ret ASLAB_ERR_STALE_CAP
+end
+put aslab_active seat ulong 1
+put aslab_cap_id seat cap_id
+put aslab_cap_gen seat cap_gen
+put aslab_w seat w
+put aslab_h seat h
+put aslab_stride seat mul w ulong 4
+note Deterministic page-aligned physical slab base model (64 MiB stride per seat)
+put aslab_phys seat add ulong 0x100000000 mul seat ulong 0x04000000
+put aslab_flags seat flags
+put aslab_seq seat ulong 0
+put aslab_dirty seat ulong 0
+put aslab_dx0 seat ulong 0
+put aslab_dy0 seat ulong 0
+put aslab_dx1 seat ulong 0
+put aslab_dy1 seat ulong 0
+ret ASLAB_OK
+end
+
+note Rotate capability generation (immediately invalidates any stale/revoked agent lease)
+fn aslab_rotate_gen seat ulong new_gen ulong to ulong
+if ge seat ASLAB_MAX
+ret ASLAB_ERR_BAD_SEAT
+end
+if eq get aslab_active seat ulong 0
+ret ASLAB_ERR_BAD_SEAT
+end
+if le new_gen get aslab_cap_gen seat
+ret ASLAB_ERR_STALE_CAP
+end
+put aslab_cap_gen seat new_gen
+ret ASLAB_OK
+end
+
+fn pack_pair hi ulong lo ulong to ulong
+ret or shl and hi ulong 0xffffffff ulong 32 and lo ulong 0xffffffff
+end
+
+fn aslab_merge_dirty seat ulong rx ulong ry ulong x1 ulong y1 ulong to void
+if eq get aslab_dirty seat ulong 0
+put aslab_dx0 seat rx
+put aslab_dy0 seat ry
+put aslab_dx1 seat x1
+put aslab_dy1 seat y1
+put aslab_dirty seat ulong 1
+else
+if lt rx get aslab_dx0 seat
+put aslab_dx0 seat rx
+end
+if lt ry get aslab_dy0 seat
+put aslab_dy0 seat ry
+end
+if gt x1 get aslab_dx1 seat
+put aslab_dx1 seat x1
+end
+if gt y1 get aslab_dy1 seat
+put aslab_dy1 seat y1
+end
+end
+put aslab_seq seat add get aslab_seq seat ulong 1
+end
+
+note Commit a damaged rectangle (xy = rx<<32|ry, wh = rw<<32|rh) into seat's SLAB framebuffer
+fn aslab_commit_rect seat ulong cap_id ulong cap_gen ulong xy ulong wh ulong to ulong
+if ge seat ASLAB_MAX
+ret ASLAB_ERR_BAD_SEAT
+end
+if eq get aslab_active seat ulong 0
+ret ASLAB_ERR_BAD_SEAT
+end
+if or ne cap_id get aslab_cap_id seat ne cap_gen get aslab_cap_gen seat
+ret ASLAB_ERR_STALE_CAP
+end
+rx = shr xy ulong 32
+ry = and xy ulong 0xffffffff
+rw = shr wh ulong 32
+rh = and wh ulong 0xffffffff
+if or eq rw ulong 0 eq rh ulong 0
+ret ASLAB_ERR_BOUNDS
+end
+if gt add rx rw get aslab_w seat
+ret ASLAB_ERR_BOUNDS
+end
+if gt add ry rh get aslab_h seat
+ret ASLAB_ERR_BOUNDS
+end
+aslab_merge_dirty seat rx ry add rx rw add ry rh
+ret ASLAB_OK
+end

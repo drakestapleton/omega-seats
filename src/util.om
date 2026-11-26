@@ -1,0 +1,483 @@
+note omega-seats src/util.om: integer codecs, safe I/O, JSON formatting & parsing
+
+fn put_u16_le buf edit uchar * off ulong v ulong to void
+put buf off uchar and v ulong 255
+put buf add off ulong 1 uchar and shr v ulong 8 ulong 255
+end
+
+fn put_u32_le buf edit uchar * off ulong v ulong to void
+put buf off uchar and v ulong 255
+put buf add off ulong 1 uchar and shr v ulong 8 ulong 255
+put buf add off ulong 2 uchar and shr v ulong 16 ulong 255
+put buf add off ulong 3 uchar and shr v ulong 24 ulong 255
+end
+
+fn put_u16_be buf edit uchar * off ulong v ulong to void
+put buf off uchar and shr v ulong 8 ulong 255
+put buf add off ulong 1 uchar and v ulong 255
+end
+
+fn put_u32_be buf edit uchar * off ulong v ulong to void
+put buf off uchar and shr v ulong 24 ulong 255
+put buf add off ulong 1 uchar and shr v ulong 16 ulong 255
+put buf add off ulong 2 uchar and shr v ulong 8 ulong 255
+put buf add off ulong 3 uchar and v ulong 255
+end
+
+fn get_u16_le buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = shl ulong get buf add off ulong 1 ulong 8
+ret or b0 b1
+end
+
+fn get_u32_le buf view uchar * off ulong to ulong
+b0 = ulong get buf off
+b1 = shl ulong get buf add off ulong 1 ulong 8
+b2 = shl ulong get buf add off ulong 2 ulong 16
+b3 = shl ulong get buf add off ulong 3 ulong 24
+ret or or b0 b1 or b2 b3
+end
+
+fn get_i16_le buf view uchar * off ulong to long
+u = get_u16_le buf off
+if ge u ulong 32768
+ret sub long u long 65536
+end
+ret long u
+end
+
+fn pad4 n ulong to ulong
+r = and n ulong 3
+if eq r ulong 0
+ret n
+end
+ret add n sub ulong 4 r
+end
+
+note Safe full write to fd (handles partial writes)
+fn write_all fd int buf view uchar * off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+k = write fd buf add off done sub n done
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+note Safe MSG_NOSIGNAL send to socket via sendmsg (never raises SIGPIPE)
+fn sock_send_all fd int buf view uchar * off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+k = sendmsg fd buf add off done sub n done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+note Read exact byte count from socket with per-read waitio timeout
+fn sock_recv_exact fd int buf edit uchar * off ulong n ulong to bool
+done = ulong 0
+while lt done n bound 262144
+wi = waitio fd int 1 long 3000000000
+if le wi long 0
+ret false
+end
+k = recv fd buf add off done sub n done int 0
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+note Byte-slice equality helper
+fn slice_eq a view uchar * ao ulong alen ulong b view uchar * to bool
+blen = len b
+if ne alen blen
+ret false
+end
+i = ulong 0
+while lt i blen bound 4096
+if ne get a add ao i get b i
+ret false
+end
+i = add i ulong 1
+end
+ret true
+end
+
+note Prefix match helper
+fn slice_starts a view uchar * ao ulong alen ulong pat view uchar * to bool
+plen = len pat
+if gt plen alen
+ret false
+end
+i = ulong 0
+while lt i plen bound 1024
+if ne get a add ao i get pat i
+ret false
+end
+i = add i ulong 1
+end
+ret true
+end
+
+note Parse unsigned decimal integer from slice
+fn parse_u64_slice buf view uchar * off ulong n ulong to ulong
+acc = ulong 0
+i = ulong 0
+while lt i n bound 32
+c = get buf add off i
+if lt c uchar 48
+break
+end
+if gt c uchar 57
+break
+end
+d = sub ulong c ulong 48
+if gt acc ulong 1844674407370955161
+break
+end
+acc = add mul acc ulong 10 d
+i = add i ulong 1
+end
+ret acc
+end
+
+note Global response buffer helpers (resp_buf / resp_len)
+fn rb_reset to void
+put resp_len 0 ulong 0
+end
+
+fn rb_byte b uchar to void
+p = get resp_len 0
+if lt p ulong 262140
+put resp_buf p b
+put resp_len 0 add p ulong 1
+end
+end
+
+fn rb_str s view uchar * to void
+n = len s
+p = get resp_len 0
+i = ulong 0
+while lt i n bound 65536
+if lt p ulong 262140
+put resp_buf p get s i
+p = add p ulong 1
+end
+i = add i ulong 1
+end
+put resp_len 0 p
+end
+
+fn rb_slice buf view uchar * off ulong n ulong to void
+p = get resp_len 0
+i = ulong 0
+while lt i n bound 65536
+if lt p ulong 262140
+put resp_buf p get buf add off i
+p = add p ulong 1
+end
+i = add i ulong 1
+end
+put resp_len 0 p
+end
+
+fn rb_u64 v ulong to void
+dig = new uchar 24 0
+if eq v ulong 0
+rb_byte uchar 48
+ret
+end
+cur = v
+k = ulong 0
+while gt cur ulong 0 bound 24
+q = div cur ulong 10
+r = rem cur ulong 10
+put dig k uchar add r ulong 48
+cur = q
+k = add k ulong 1
+end
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+rb_byte get dig k
+end
+end
+
+fn rb_json_esc buf view uchar * off ulong n ulong to void
+rb_byte uchar 34
+i = ulong 0
+while lt i n bound 4096
+c = get buf add off i
+if eq c uchar 34
+rb_byte uchar 92
+rb_byte uchar 34
+else
+if eq c uchar 92
+rb_byte uchar 92
+rb_byte uchar 92
+else
+if eq c uchar 10
+rb_byte uchar 92
+rb_byte uchar 110
+else
+if ge c uchar 32
+rb_byte c
+end
+end
+end
+end
+i = add i ulong 1
+end
+rb_byte uchar 34
+end
+
+fn rb_crlf to void
+rb_byte uchar 13
+rb_byte uchar 10
+end
+
+note Path builder helpers using tmp_path / tmp_path_len
+fn tp_reset to void
+put tmp_path_len 0 ulong 0
+end
+
+fn tp_byte b uchar to void
+p = get tmp_path_len 0
+if lt p ulong 250
+put tmp_path p b
+put tmp_path_len 0 add p ulong 1
+end
+end
+
+fn tp_str s view uchar * to void
+n = len s
+i = ulong 0
+while lt i n bound 256
+tp_byte get s i
+i = add i ulong 1
+end
+end
+
+fn tp_rt_dir to void
+n = get g_rt_dir_len 0
+i = ulong 0
+while lt i n bound 256
+tp_byte get g_rt_dir i
+i = add i ulong 1
+end
+end
+
+fn tp_u64 v ulong to void
+dig = new uchar 24 0
+if eq v ulong 0
+tp_byte uchar 48
+ret
+end
+cur = v
+k = ulong 0
+while gt cur ulong 0 bound 24
+put dig k uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+k = add k ulong 1
+end
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+tp_byte get dig k
+end
+end
+
+note Build Linux AF_UNIX sockaddr_un in tmp_sa from tmp_path
+fn build_unix_sa_from_tp to ulong
+n = get tmp_path_len 0
+if gt n ulong 107
+ret ulong 0
+end
+for i ulong 110
+put tmp_sa i uchar 0
+end
+put tmp_sa 0 uchar 1
+put tmp_sa 1 uchar 0
+i = ulong 0
+while lt i n bound 108
+put tmp_sa add i ulong 2 get tmp_path i
+i = add i ulong 1
+end
+ret add n ulong 3
+end
+
+fn is_ws c uchar to bool
+if eq c uchar 32
+ret true
+end
+if eq c uchar 9
+ret true
+end
+if eq c uchar 10
+ret true
+end
+ret eq c uchar 13
+end
+
+fn skip_req_ws pos ulong rlen ulong to ulong
+p = pos
+while lt p rlen bound 64
+if is_ws get req_buf p
+p = add p ulong 1
+else
+break
+end
+end
+ret p
+end
+
+fn req_key_match pos ulong key view uchar * to bool
+klen = len key
+j = ulong 0
+while lt j klen bound 64
+if ne get req_buf add pos j get key j
+ret false
+end
+j = add j ulong 1
+end
+ret true
+end
+
+note Lightweight JSON field search in req_buf[body_off .. req_len)
+note Finds "key": followed by whitespace and returns offset of value, or req_len if missing
+fn json_find_val body_off ulong key view uchar * to ulong
+rlen = get req_len 0
+klen = len key
+if gt add klen ulong 3 rlen
+ret rlen
+end
+lim = sub sub rlen klen ulong 2
+i = body_off
+while lt i lim bound 65536
+if eq get req_buf i uchar 34
+qend = add add i ulong 1 klen
+if eq get req_buf qend uchar 34
+if req_key_match add i ulong 1 key
+p = skip_req_ws add qend ulong 1 rlen
+if lt p rlen
+if eq get req_buf p uchar 58
+ret skip_req_ws add p ulong 1 rlen
+end
+end
+end
+end
+end
+i = add i ulong 1
+end
+ret rlen
+end
+
+note Extract JSON u64 value for key, returning def_val if absent
+fn json_get_u64 body_off ulong key view uchar * def_val ulong to ulong
+rlen = get req_len 0
+p = json_find_val body_off key
+if ge p rlen
+ret def_val
+end
+c = get req_buf p
+if or lt c uchar 48 gt c uchar 57
+ret def_val
+end
+acc = ulong 0
+while lt p rlen bound 24
+ch = get req_buf p
+if or lt ch uchar 48 gt ch uchar 57
+break
+end
+acc = add mul acc ulong 10 sub ulong ch ulong 48
+p = add p ulong 1
+end
+ret acc
+end
+
+note Extract JSON string value into tmp_val / tmp_val_len; returns true if found
+fn json_get_str body_off ulong key view uchar * to bool
+put tmp_val_len 0 ulong 0
+rlen = get req_len 0
+p = json_find_val body_off key
+if ge p rlen
+ret false
+end
+if ne get req_buf p uchar 34
+ret false
+end
+p = add p ulong 1
+k = ulong 0
+while lt p rlen bound 1020
+c = get req_buf p
+if eq c uchar 34
+put tmp_val_len 0 k
+ret true
+end
+if eq c uchar 92
+p = add p ulong 1
+if ge p rlen
+break
+end
+ec = get req_buf p
+if eq ec uchar 110
+put tmp_val k uchar 10
+else
+if eq ec uchar 116
+put tmp_val k uchar 9
+else
+put tmp_val k ec
+end
+end
+else
+put tmp_val k c
+end
+k = add k ulong 1
+p = add p ulong 1
+end
+put tmp_val_len 0 k
+ret false
+end
+
+note Extract HTTP header value (case-sensitive prefix e.g. "X-Seat-Token: ") into tmp_val
+fn http_get_header hdr_end ulong prefix view uchar * to bool
+put tmp_val_len 0 ulong 0
+plen = len prefix
+i = ulong 0
+while lt add i plen hdr_end bound 8192
+ok = true
+j = ulong 0
+while lt j plen bound 64
+if ne get req_buf add i j get prefix j
+ok = false
+break
+end
+j = add j ulong 1
+end
+if ok
+p = add i plen
+k = ulong 0
+while lt p hdr_end bound 256
+c = get req_buf p
+if or eq c uchar 13 eq c uchar 10
+break
+end
+put tmp_val k c
+k = add k ulong 1
+p = add p ulong 1
+end
+put tmp_val_len 0 k
+ret true
+end
+i = add i ulong 1
+end
+ret false
+end

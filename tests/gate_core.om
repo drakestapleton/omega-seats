@@ -1,0 +1,350 @@
+note omega-seats tests/gate_core.om: pure seeded OM-2 unit, protocol, & negative-control gate
+note Tests: PNG CRC-32 & Adler-32 RFC vectors, streaming PNG generation, human-seat guardrails,
+note cross-seat token isolation, Wayland wire marshaling, and Tier 3 Aienux SLAB/Ring/UITree.
+
+global gt_pass ulong 1
+global gt_fail ulong 1
+
+text tg_p "PASS "
+text tg_f "FAIL "
+text tg_nl "\n"
+text tg_crc_vec "123456789"
+text tg_adl_vec "Wikipedia"
+text tg_png_path "/tmp/omega-seats-gate-test.png"
+text tg_nm_ok "agent-alpha"
+text tg_nm_bad1 "wayland-0"
+text tg_nm_bad2 "wayland-1"
+text tg_nm_bad3 "../escape"
+text tg_t1 "png_crc32_ieee_vector"
+text tg_t2 "png_adler32_rfc1950_vector"
+text tg_t3 "png_streaming_file_size_and_emit"
+text tg_t4 "guardrail_human_displays_refused"
+text tg_t5 "lease_cross_seat_token_isolation"
+text tg_t6 "wayland_wire_framing_and_obj_table"
+text tg_t7 "aienux_slab_wx_bounds_and_cap_rotation"
+text tg_t8 "aienux_spsc_ring_isolation_and_backpressure"
+text tg_t9 "aienux_uitree_hit_test_and_sensitive_redaction"
+text tg_sum_ok "GATE_CORE PASS\n"
+text tg_sum_no "GATE_CORE FAIL\n"
+
+fn gt_rep name view uchar * ok bool to void
+if ok
+put gt_pass 0 add get gt_pass 0 ulong 1
+w1 = write int 1 tg_p ulong 0 len tg_p
+else
+put gt_fail 0 add get gt_fail 0 ulong 1
+w2 = write int 1 tg_f ulong 0 len tg_f
+end
+w3 = write int 1 name ulong 0 len name
+w4 = write int 1 tg_nl ulong 0 len tg_nl
+end
+
+note Test 1: IEEE 802.3 CRC-32("123456789") == 0xcbf43926
+fn test_crc32 to bool
+png_init_crc
+c = uint 0xffffffff
+i = ulong 0
+while lt i len tg_crc_vec bound 16
+c = png_crc_step c get tg_crc_vec i
+i = add i ulong 1
+end
+c = xor c uint 0xffffffff
+ret eq c uint 0xcbf43926
+end
+
+note Test 2: RFC 1950 Adler-32("Wikipedia") == 0x11e60398
+fn test_adler32 to bool
+png_adler_reset
+i = ulong 0
+while lt i len tg_adl_vec bound 16
+png_adler_byte get tg_adl_vec i
+i = add i ulong 1
+end
+ad = or shl get png_s2 0 ulong 16 get png_s1 0
+ret eq ad ulong 0x11e60398
+end
+
+note Test 3: Streaming 8x8 PNG write matches png_calc_size exactly
+fn test_png_emit to bool
+fd = fopen tg_png_path ulong 0 len tg_png_path int 524866 int 420
+if lt fd long 0
+ret false
+end
+if not png_write_header int fd false ulong 8 ulong 8
+cl0 = fclose int fd
+ret false
+end
+y = ulong 0
+while lt y ulong 8 bound 8
+x = ulong 0
+while lt x ulong 8 bound 8
+di = mul x ulong 3
+if eq and add x y ulong 1 ulong 0
+put tmp_row di uchar 255
+put tmp_row add di ulong 1 uchar 32
+put tmp_row add di ulong 2 uchar 64
+else
+put tmp_row di uchar 16
+put tmp_row add di ulong 1 uchar 200
+put tmp_row add di ulong 2 uchar 240
+end
+x = add x ulong 1
+end
+last = eq y ulong 7
+if not png_write_rgb_row int fd false ulong 8 last
+cl1 = fclose int fd
+ret false
+end
+y = add y ulong 1
+end
+if not png_write_iend int fd false
+cl2 = fclose int fd
+ret false
+end
+sz = fseek int fd long 0 int 2
+cl3 = fclose int fd
+exp = png_calc_size ulong 8 ulong 8
+ret eq sz long exp
+end
+
+note Test 4: Human-seat guardrails refuse :0, :9, wayland-0, wayland-1, ../escape
+fn test_guardrails to bool
+seats_init
+if guard_xdisp_safe ulong 0
+ret false
+end
+if guard_xdisp_safe ulong 9
+ret false
+end
+if not guard_xdisp_safe ulong 90
+ret false
+end
+if guard_name_safe tg_nm_bad1 len tg_nm_bad1
+ret false
+end
+if guard_name_safe tg_nm_bad2 len tg_nm_bad2
+ret false
+end
+if guard_name_safe tg_nm_bad3 len tg_nm_bad3
+ret false
+end
+if not guard_name_safe tg_nm_ok len tg_nm_ok
+ret false
+end
+ret eq get g_guard_blocks 0 ulong 5
+end
+
+note Test 5: Cross-seat cryptographic lease isolation + single-bit tamper refusal
+fn test_lease_isolation to bool
+seats_init
+if not seat_gen_token ulong 0
+ret false
+end
+if not seat_gen_token ulong 1
+ret false
+end
+put s_state 0 SEAT_ACTIVE
+put s_state 1 SEAT_ACTIVE
+t0 = new uchar 32 0
+t1 = new uchar 32 0
+for i ulong 32
+put t0 i get s_tokens i
+put t1 i get s_tokens add ulong 32 i
+end
+note Valid tokens pass their own seat
+if not seat_verify_token ulong 0 t0 ulong 32
+ret false
+end
+if not seat_verify_token ulong 1 t1 ulong 32
+ret false
+end
+note Cross-seat token MUST be refused
+if seat_verify_token ulong 1 t0 ulong 32
+ret false
+end
+if seat_verify_token ulong 0 t1 ulong 32
+ret false
+end
+note Single-bit flip in token MUST be refused
+put t0 0 xor get t0 0 uchar 1
+if seat_verify_token ulong 0 t0 ulong 32
+ret false
+end
+ret eq get g_auth_denials 0 ulong 3
+end
+
+note Test 6: Wayland wire framing (header size<<16|op, pad4 strings, object table)
+fn test_wayland_wire to bool
+wlm_begin ulong 2 ulong 0
+wlm_u32 ulong 4
+wlm_str t_wl_seat
+wlm_u32 ulong 5
+mlen = wlm_finish
+note 8 (hdr) + 4 (name) + 4 (str_len=8) + 8 ("wl_seat\0") + 4 (ver) = 28 bytes
+if ne mlen ulong 28
+ret false
+end
+b0 = ulong get tmp_msg 4
+b1 = shl ulong get tmp_msg 5 ulong 8
+b2 = shl ulong get tmp_msg 6 ulong 16
+b3 = shl ulong get tmp_msg 7 ulong 24
+hdr_w = or or b0 b1 or b2 b3
+if ne shr hdr_w ulong 16 ulong 28
+ret false
+end
+wlo_clear ulong 0
+if ne wlo_kind ulong 0 uint 1 WLO_DISPLAY
+ret false
+end
+if not wlo_set ulong 0 uint 9 WLO_SURFACE
+ret false
+end
+if ne wlo_kind ulong 0 uint 9 WLO_SURFACE
+ret false
+end
+wlo_del ulong 0 uint 9
+ret eq wlo_kind ulong 0 uint 9 WLO_NONE
+end
+
+note Test 7: Tier 3 Aienux SLAB framebuffer W^X, bounds, dirty-rect union, & cap-gen rotation
+fn test_aienux_slab to bool
+aslab_init
+note W^X negative control: RWX MUST be refused
+if ne aslab_create ulong 0 ulong 101 ulong 1 ulong 1280 ulong 720 ASLAB_RWX ASLAB_ERR_WX_VIOLATION
+ret false
+end
+note Valid creation
+if ne aslab_create ulong 0 ulong 101 ulong 1 ulong 1280 ulong 720 ASLAB_RW_NX ASLAB_OK
+ret false
+end
+note Out-of-bounds damage rect MUST be refused
+if ne aslab_commit_rect ulong 0 ulong 101 ulong 1 pack_pair ulong 1200 ulong 0 pack_pair ulong 100 ulong 10 ASLAB_ERR_BOUNDS
+ret false
+end
+note Two valid rects merge into union [10,5,75,60]
+if ne aslab_commit_rect ulong 0 ulong 101 ulong 1 pack_pair ulong 10 ulong 20 pack_pair ulong 30 ulong 40 ASLAB_OK
+ret false
+end
+if ne aslab_commit_rect ulong 0 ulong 101 ulong 1 pack_pair ulong 25 ulong 5 pack_pair ulong 50 ulong 15 ASLAB_OK
+ret false
+end
+if or ne get aslab_dx0 0 ulong 10 ne get aslab_dy0 0 ulong 5
+ret false
+end
+if or ne get aslab_dx1 0 ulong 75 ne get aslab_dy1 0 ulong 60
+ret false
+end
+note Rotate cap generation -> old generation 1 MUST be rejected as stale!
+if ne aslab_rotate_gen ulong 0 ulong 2 ASLAB_OK
+ret false
+end
+if ne aslab_commit_rect ulong 0 ulong 101 ulong 1 pack_pair ulong 0 ulong 0 pack_pair ulong 10 ulong 10 ASLAB_ERR_STALE_CAP
+ret false
+end
+ret eq aslab_commit_rect ulong 0 ulong 101 ulong 2 pack_pair ulong 0 ulong 0 pack_pair ulong 10 ulong 10 ASLAB_OK
+end
+
+note Test 8: Tier 3 Aienux private SPSC input ring isolation, FIFO, and backpressure
+fn test_aienux_ring to bool
+aring_init
+if ne aring_bind ulong 0 ulong 10 ARING_OK
+ret false
+end
+if ne aring_bind ulong 1 ulong 20 ARING_OK
+ret false
+end
+note Cross-seat capability mismatch MUST be refused
+if ne aring_push ulong 1 ulong 10 AEV_PTR_MOVE ulong 5 ulong 6 ulong 0 ARING_ERR_CAP
+ret false
+end
+note Empty pop returns ARING_ERR_EMPTY
+if ne aring_pop ulong 0 ulong 10 ARING_ERR_EMPTY
+ret false
+end
+note Push 64 events to Seat 0 -> fills ring; 65th MUST return ARING_ERR_FULL
+i = ulong 0
+while lt i ulong 64 bound 64
+if ne aring_push ulong 0 ulong 10 AEV_PTR_MOVE i mul i ulong 2 ulong 0 ARING_OK
+ret false
+end
+i = add i ulong 1
+end
+if ne aring_push ulong 0 ulong 10 AEV_PTR_MOVE ulong 99 ulong 99 ulong 0 ARING_ERR_FULL
+ret false
+end
+note Seat 1 MUST still be completely empty (0 cross-seat leakage)
+if ne aring_count ulong 1 ulong 0
+ret false
+end
+note FIFO pop check on Seat 0
+if ne aring_pop ulong 0 ulong 10 ARING_OK
+ret false
+end
+if or ne get aring_pop_a0 0 ulong 0 ne get aring_pop_a1 0 ulong 0
+ret false
+end
+if ne aring_pop ulong 0 ulong 10 ARING_OK
+ret false
+end
+ret and eq get aring_pop_a0 0 ulong 1 eq get aring_pop_a1 0 ulong 2
+end
+
+note Test 9: Tier 3 Aienux zero-pixel Semantic UI Tree hit-test, action dispatch, & SENSITIVE redaction
+fn test_aienux_uitree to bool
+uit_init
+if ne uit_bind ulong 0 ulong 77 UIT_OK
+ret false
+end
+n_win = uit_add_node ulong 0 UIT_ROLE_WINDOW ulong 3 pack_pair ulong 0 ulong 0 pack_pair ulong 800 ulong 600
+n_btn = uit_add_node ulong 0 UIT_ROLE_BUTTON ulong 3 pack_pair ulong 100 ulong 100 pack_pair ulong 120 ulong 40
+n_pwd = uit_add_node ulong 0 UIT_ROLE_TEXTBOX ulong 11 pack_pair ulong 100 ulong 200 pack_pair ulong 200 ulong 30
+n_dis = uit_add_node ulong 0 UIT_ROLE_BUTTON ulong 1 pack_pair ulong 300 ulong 100 pack_pair ulong 80 ulong 40
+if or ne n_win ulong 0 ne n_btn ulong 1
+ret false
+end
+note Topmost visible+enabled hit at (150, 120) must be button (node 1), not window (node 0)
+if ne uit_hit_test ulong 0 ulong 150 ulong 120 n_btn
+ret false
+end
+note Press button with wrong cap_gen MUST fail
+if ne uit_dispatch ulong 0 ulong 99 n_btn UIT_ACT_PRESS UIT_ERR_CAP
+ret false
+end
+note Press button with valid cap_gen MUST increment invoke count
+if ne uit_dispatch ulong 0 ulong 77 n_btn UIT_ACT_PRESS UIT_OK
+ret false
+end
+if ne get uit_invokes n_btn ulong 1
+ret false
+end
+note Disabled button MUST refuse press
+if ne uit_dispatch ulong 0 ulong 77 n_dis UIT_ACT_PRESS UIT_ERR_DISABLED
+ret false
+end
+note SENSITIVE password textbox MUST refuse readback
+if ne uit_dispatch ulong 0 ulong 77 n_pwd UIT_ACT_READ UIT_ERR_SENSITIVE
+ret false
+end
+note Non-sensitive button allows readback
+ret eq uit_dispatch ulong 0 ulong 77 n_btn UIT_ACT_READ UIT_OK
+end
+
+fn main to int
+put gt_pass 0 ulong 0
+put gt_fail 0 ulong 0
+gt_rep tg_t1 test_crc32
+gt_rep tg_t2 test_adler32
+gt_rep tg_t3 test_png_emit
+gt_rep tg_t4 test_guardrails
+gt_rep tg_t5 test_lease_isolation
+gt_rep tg_t6 test_wayland_wire
+gt_rep tg_t7 test_aienux_slab
+gt_rep tg_t8 test_aienux_ring
+gt_rep tg_t9 test_aienux_uitree
+if eq get gt_fail 0 ulong 0
+w1 = write int 1 tg_sum_ok ulong 0 len tg_sum_ok
+ret int 0
+end
+w2 = write int 2 tg_sum_no ulong 0 len tg_sum_no
+ret int 1
+end

@@ -1,0 +1,646 @@
+note omega-seats src/cli_main.om: standalone pure-Omega CLI client for omega-seatsd
+note Zero curl, zero Python, zero Node. Speaks HTTP/1.1 directly to 127.0.0.1:<port>.
+
+global cli_port ulong 1
+global cli_req uchar 16384
+global cli_req_len ulong 1
+global cli_body uchar 8192
+global cli_body_len ulong 1
+global cli_resp uchar 262144
+global cli_resp_len ulong 1
+global cli_tok uchar 128
+global cli_tok_len ulong 1
+global cli_out_path uchar 256
+global cli_out_len ulong 1
+global cli_arg uchar 256
+
+text tc_usage "omega-seats 0.1.0 (pure seeded Omega — zero VM, zero C/Python/Node)\n\nUsage:\n  omega-seats [--port 18610] health\n  omega-seats [--port 18610] doctor\n  omega-seats [--port 18610] list\n  omega-seats [--port 18610] create <name> [wayland|x11] [width] [height]\n  omega-seats [--port 18610] pointer <seat_id> <token>\n  omega-seats [--port 18610] move <seat_id> <x> <y> <token>\n  omega-seats [--port 18610] click <seat_id> <1|2|3> <token>\n  omega-seats [--port 18610] type <seat_id> <text> <token>\n  omega-seats [--port 18610] screenshot <seat_id> <out.png> <token>\n  omega-seats [--port 18610] launch <seat_id> <cmd> <token>\n  omega-seats [--port 18610] destroy <seat_id> <token>\n  omega-seats version\n"
+text tc_ver "omega-seats 0.1.0 pure-omega\n"
+text tc_f_port "--port"
+text tc_c_health "health"
+text tc_c_doctor "doctor"
+text tc_c_list "list"
+text tc_c_create "create"
+text tc_c_ptr "pointer"
+text tc_c_move "move"
+text tc_c_click "click"
+text tc_c_type "type"
+text tc_c_shot "screenshot"
+text tc_c_launch "launch"
+text tc_c_destroy "destroy"
+text tc_c_ver "version"
+text tc_get "GET "
+text tc_post "POST "
+text tc_http11 " HTTP/1.1"
+text tc_host "Host: 127.0.0.1"
+text tc_ct "Content-Type: application/json"
+text tc_cl "Content-Length: "
+text tc_tok_h "X-Seat-Token: "
+text tc_cc "Connection: close"
+text tc_err_conn "omega-seats: failed to connect to 127.0.0.1 daemon\n"
+text tc_err_io "omega-seats: failed to write output file\n"
+text tc_doc_hdr "omega-seats doctor (Linux pure-Omega host probe)\n"
+text tc_doc_xvfb "  /usr/bin/Xvfb: "
+text tc_doc_xway "  /usr/bin/Xwayland: "
+text tc_doc_uinp "  /dev/uinput: "
+text tc_doc_ok "AVAILABLE\n"
+text tc_doc_no "NOT_FOUND_OR_NO_ACCESS\n"
+text tc_p_xvfb "/usr/bin/Xvfb"
+text tc_p_xway "/usr/bin/Xwayland"
+text tc_p_uinp "/dev/uinput"
+text tc_p_health "/v1/health"
+text tc_p_seats "/v1/seats"
+text tc_p_create "/v1/seats/create"
+text tc_p_spfx "/v1/seats/"
+text tc_s_ptr "/pointer"
+text tc_s_move "/move"
+text tc_s_click "/click"
+text tc_s_type "/type"
+text tc_s_shot "/screenshot.png"
+text tc_s_launch "/launch"
+text tc_s_destroy "/destroy"
+text tc_j_nm "{\"name\":\""
+text tc_j_bk "\",\"backend\":\""
+text tc_j_w "\",\"width\":"
+text tc_j_h ",\"height\":"
+text tc_j_x "{\"x\":"
+text tc_j_y ",\"y\":"
+text tc_j_b "{\"button\":"
+text tc_j_t "{\"text\":\""
+text tc_j_c "{\"cmd\":\""
+text tc_j_end "}"
+text tc_j_qend "\"}"
+text tc_def_wl "wayland"
+
+fn cr_reset to void
+put cli_req_len 0 ulong 0
+end
+
+fn cr_byte b uchar to void
+p = get cli_req_len 0
+if lt p ulong 16380
+put cli_req p b
+put cli_req_len 0 add p ulong 1
+end
+end
+
+fn cr_str s view uchar * to void
+n = len s
+i = ulong 0
+while lt i n bound 4096
+cr_byte get s i
+i = add i ulong 1
+end
+end
+
+fn cr_crlf to void
+cr_byte uchar 13
+cr_byte uchar 10
+end
+
+fn cr_u64 v ulong to void
+dig = new uchar 24 0
+if eq v ulong 0
+cr_byte uchar 48
+ret
+end
+cur = v
+k = ulong 0
+while gt cur ulong 0 bound 24
+put dig k uchar add rem cur ulong 10 ulong 48
+cur = div cur ulong 10
+k = add k ulong 1
+end
+while gt k ulong 0 bound 24
+k = sub k ulong 1
+cr_byte get dig k
+end
+end
+
+fn cb_reset to void
+put cli_body_len 0 ulong 0
+end
+
+fn cb_byte b uchar to void
+p = get cli_body_len 0
+if lt p ulong 8180
+put cli_body p b
+put cli_body_len 0 add p ulong 1
+end
+end
+
+fn cb_str s view uchar * to void
+n = len s
+i = ulong 0
+while lt i n bound 4096
+cb_byte get s i
+i = add i ulong 1
+end
+end
+
+fn cb_slice s view uchar * slen ulong to void
+i = ulong 0
+while lt i slen bound 4096
+c = get s i
+if eq c uchar 10
+cb_byte uchar 92
+cb_byte uchar 110
+else
+if eq c uchar 9
+cb_byte uchar 92
+cb_byte uchar 116
+else
+if or eq c uchar 34 eq c uchar 92
+cb_byte uchar 92
+end
+cb_byte c
+end
+end
+i = add i ulong 1
+end
+end
+
+fn cli_eq a view uchar * alen ulong b view uchar * to bool
+blen = len b
+if ne alen blen
+ret false
+end
+i = ulong 0
+while lt i blen bound 256
+if ne get a i get b i
+ret false
+end
+i = add i ulong 1
+end
+ret true
+end
+
+fn cli_parse_u64 s view uchar * slen ulong to ulong
+acc = ulong 0
+i = ulong 0
+while lt i slen bound 24
+c = get s i
+if or lt c uchar 48 gt c uchar 57
+break
+end
+acc = add mul acc ulong 10 sub ulong c ulong 48
+i = add i ulong 1
+end
+ret acc
+end
+
+fn cli_connect_send to int
+sa = new uchar 16 0
+fd = socknew int 2 int 524289 int 0
+if lt fd long 0
+w0 = write int 2 tc_err_conn ulong 0 len tc_err_conn
+ret int -1
+end
+pv = get cli_port 0
+put sa 0 uchar 2
+put sa 1 uchar 0
+put sa 2 uchar and shr pv ulong 8 ulong 255
+put sa 3 uchar and pv ulong 255
+put sa 4 uchar 127
+put sa 5 uchar 0
+put sa 6 uchar 0
+put sa 7 uchar 1
+if ne connect int fd sa ulong 0 ulong 16 long 0
+cl0 = fclose int fd
+w1 = write int 2 tc_err_conn ulong 0 len tc_err_conn
+ret int -1
+end
+done = ulong 0
+rlen = get cli_req_len 0
+while lt done rlen bound 16384
+k = sendmsg int fd cli_req done sub rlen done int 0
+if le k long 0
+cl1 = fclose int fd
+ret int -1
+end
+done = add done ulong k
+end
+blen = get cli_body_len 0
+done2 = ulong 0
+while lt done2 blen bound 8192
+k2 = sendmsg int fd cli_body done2 sub blen done2 int 0
+if le k2 long 0
+cl2 = fclose int fd
+ret int -1
+end
+done2 = add done2 ulong k2
+end
+ret int fd
+end
+
+fn cli_find_crlfcrlf hlen ulong to ulong
+i = ulong 0
+while lt add i ulong 3 hlen bound 4096
+if eq get cli_resp i uchar 13
+if eq get cli_resp add i ulong 1 uchar 10
+if eq get cli_resp add i ulong 2 uchar 13
+if eq get cli_resp add i ulong 3 uchar 10
+ret add i ulong 4
+end
+end
+end
+end
+i = add i ulong 1
+end
+ret ulong 0
+end
+
+fn cli_write_resp_chunk out_fd int off ulong n ulong to void
+done = ulong 0
+while lt done n bound 65536
+w = write out_fd cli_resp add off done sub n done
+if le w long 0
+ret
+end
+done = add done ulong w
+end
+end
+
+fn cli_stream_body fd int out_fd int to int
+hdr_done = false
+hlen = ulong 0
+status_ok = false
+while true bound 65536
+wi = waitio fd int 1 long 10000000000
+if le wi long 0
+break
+end
+if not hdr_done
+kr = recv fd cli_resp hlen sub ulong 4096 hlen int 0
+if le kr long 0
+break
+end
+hlen = add hlen ulong kr
+boff = cli_find_crlfcrlf hlen
+if gt boff ulong 0
+hdr_done = true
+if ge hlen ulong 12
+if and eq get cli_resp 9 uchar 50 eq get cli_resp 10 uchar 48
+status_ok = true
+end
+end
+if gt hlen boff
+cli_write_resp_chunk out_fd boff sub hlen boff
+end
+end
+else
+kr2 = recv fd cli_resp ulong 0 ulong 65536 int 0
+if le kr2 long 0
+break
+end
+cli_write_resp_chunk out_fd ulong 0 ulong kr2
+end
+end
+if status_ok
+ret int 0
+end
+ret int 2
+end
+
+note Connect to 127.0.0.1:<cli_port>, send cli_req, stream response body to stdout or file
+fn cli_exec_http to_file bool to int
+fd = cli_connect_send
+if lt fd int 0
+ret int 1
+end
+out_fd = int 1
+if to_file
+ofd = fopen cli_out_path ulong 0 get cli_out_len 0 int 524866 int 420
+if lt ofd long 0
+cl3 = fclose fd
+w2 = write int 2 tc_err_io ulong 0 len tc_err_io
+ret int 1
+end
+out_fd = int ofd
+end
+rc = cli_stream_body fd out_fd
+cl4 = fclose fd
+if to_file
+cl5 = fclose out_fd
+end
+ret rc
+end
+
+fn cli_build_headers is_post bool to void
+cr_str tc_http11
+cr_crlf
+cr_str tc_host
+cr_crlf
+if is_post
+cr_str tc_ct
+cr_crlf
+cr_str tc_cl
+cr_u64 get cli_body_len 0
+cr_crlf
+end
+tlen = get cli_tok_len 0
+if gt tlen ulong 0
+cr_str tc_tok_h
+i = ulong 0
+while lt i tlen bound 128
+cr_byte get cli_tok i
+i = add i ulong 1
+end
+cr_crlf
+end
+cr_str tc_cc
+cr_crlf
+cr_crlf
+end
+
+fn cli_load_tok arg_idx ulong to void
+put cli_tok_len 0 ulong 0
+if lt arg_idx ulong argcnt
+tl = argread arg_idx cli_tok ulong 0 ulong 128
+if gt tl long 0
+put cli_tok_len 0 ulong tl
+end
+end
+end
+
+fn cli_doctor to int
+w0 = write int 1 tc_doc_hdr ulong 0 len tc_doc_hdr
+w1 = write int 1 tc_doc_xvfb ulong 0 len tc_doc_xvfb
+if eq faccess tc_p_xvfb ulong 0 len tc_p_xvfb int 1 long 0
+w2 = write int 1 tc_doc_ok ulong 0 len tc_doc_ok
+else
+w3 = write int 1 tc_doc_no ulong 0 len tc_doc_no
+end
+w4 = write int 1 tc_doc_xway ulong 0 len tc_doc_xway
+if eq faccess tc_p_xway ulong 0 len tc_p_xway int 1 long 0
+w5 = write int 1 tc_doc_ok ulong 0 len tc_doc_ok
+else
+w6 = write int 1 tc_doc_no ulong 0 len tc_doc_no
+end
+w7 = write int 1 tc_doc_uinp ulong 0 len tc_doc_uinp
+if eq faccess tc_p_uinp ulong 0 len tc_p_uinp int 6 long 0
+w8 = write int 1 tc_doc_ok ulong 0 len tc_doc_ok
+else
+w9 = write int 1 tc_doc_no ulong 0 len tc_doc_no
+end
+ret int 0
+end
+
+fn main to int
+put cli_port 0 ulong 18610
+put cli_tok_len 0 ulong 0
+put cli_out_len 0 ulong 0
+cb_reset
+ac = ulong argcnt
+if lt ac ulong 2
+w0 = write int 1 tc_usage ulong 0 len tc_usage
+ret int 0
+end
+a1 = new uchar 256 0
+a2 = new uchar 256 0
+a3 = new uchar 256 0
+a4 = new uchar 256 0
+idx = ulong 1
+l1 = argread idx a1 ulong 0 ulong 256
+if gt l1 long 0
+if cli_eq a1 ulong l1 tc_f_port
+if lt add idx ulong 2 ac
+l2 = argread add idx ulong 1 a2 ulong 0 ulong 256
+if gt l2 long 0
+pv = cli_parse_u64 a2 ulong l2
+if gt pv ulong 0
+put cli_port 0 pv
+end
+end
+idx = add idx ulong 2
+l1 = argread idx a1 ulong 0 ulong 256
+else
+w1 = write int 2 tc_usage ulong 0 len tc_usage
+ret int 1
+end
+end
+end
+if le l1 long 0
+w2 = write int 2 tc_usage ulong 0 len tc_usage
+ret int 1
+end
+clen = ulong l1
+if cli_eq a1 clen tc_c_ver
+w3 = write int 1 tc_ver ulong 0 len tc_ver
+ret int 0
+end
+if cli_eq a1 clen tc_c_doctor
+ret cli_doctor
+end
+if cli_eq a1 clen tc_c_health
+cr_reset
+cr_str tc_get
+cr_str tc_p_health
+cli_build_headers false
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_list
+cr_reset
+cr_str tc_get
+cr_str tc_p_seats
+cli_build_headers false
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_create
+if ge add idx ulong 1 ac
+w4 = write int 2 tc_usage ulong 0 len tc_usage
+ret int 1
+end
+ln = argread add idx ulong 1 a2 ulong 0 ulong 256
+cb_reset
+cb_str tc_j_nm
+if gt ln long 0
+cb_slice a2 ulong ln
+end
+cb_str tc_j_bk
+if lt add idx ulong 2 ac
+lb = argread add idx ulong 2 a3 ulong 0 ulong 256
+if gt lb long 0
+cb_slice a3 ulong lb
+else
+cb_str tc_def_wl
+end
+else
+cb_str tc_def_wl
+end
+cb_str tc_j_w
+if lt add idx ulong 3 ac
+lw = argread add idx ulong 3 a4 ulong 0 ulong 256
+if gt lw long 0
+cb_slice a4 ulong lw
+else
+cb_byte uchar 49
+cb_byte uchar 50
+cb_byte uchar 56
+cb_byte uchar 48
+end
+else
+cb_byte uchar 49
+cb_byte uchar 50
+cb_byte uchar 56
+cb_byte uchar 48
+end
+cb_str tc_j_h
+if lt add idx ulong 4 ac
+lh = argread add idx ulong 4 a4 ulong 0 ulong 256
+if gt lh long 0
+cb_slice a4 ulong lh
+else
+cb_byte uchar 55
+cb_byte uchar 50
+cb_byte uchar 48
+end
+else
+cb_byte uchar 55
+cb_byte uchar 50
+cb_byte uchar 48
+end
+cb_str tc_j_end
+cr_reset
+cr_str tc_post
+cr_str tc_p_create
+cli_build_headers true
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_ptr
+if ge add idx ulong 2 ac
+ret int 1
+end
+ls = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid = cli_parse_u64 a2 ulong ls
+cli_load_tok add idx ulong 2
+cr_reset
+cr_str tc_get
+cr_str tc_p_spfx
+cr_u64 sid
+cr_str tc_s_ptr
+cli_build_headers false
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_move
+if ge add idx ulong 4 ac
+ret int 1
+end
+ls2 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid2 = cli_parse_u64 a2 ulong ls2
+lx = argread add idx ulong 2 a3 ulong 0 ulong 256
+ly = argread add idx ulong 3 a4 ulong 0 ulong 256
+cli_load_tok add idx ulong 4
+cb_reset
+cb_str tc_j_x
+cb_slice a3 ulong lx
+cb_str tc_j_y
+cb_slice a4 ulong ly
+cb_str tc_j_end
+cr_reset
+cr_str tc_post
+cr_str tc_p_spfx
+cr_u64 sid2
+cr_str tc_s_move
+cli_build_headers true
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_click
+if ge add idx ulong 3 ac
+ret int 1
+end
+ls3 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid3 = cli_parse_u64 a2 ulong ls3
+lb3 = argread add idx ulong 2 a3 ulong 0 ulong 256
+cli_load_tok add idx ulong 3
+cb_reset
+cb_str tc_j_b
+cb_slice a3 ulong lb3
+cb_str tc_j_end
+cr_reset
+cr_str tc_post
+cr_str tc_p_spfx
+cr_u64 sid3
+cr_str tc_s_click
+cli_build_headers true
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_type
+if ge add idx ulong 3 ac
+ret int 1
+end
+ls4 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid4 = cli_parse_u64 a2 ulong ls4
+lt4 = argread add idx ulong 2 a3 ulong 0 ulong 256
+cli_load_tok add idx ulong 3
+cb_reset
+cb_str tc_j_t
+cb_slice a3 ulong lt4
+cb_str tc_j_qend
+cr_reset
+cr_str tc_post
+cr_str tc_p_spfx
+cr_u64 sid4
+cr_str tc_s_type
+cli_build_headers true
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_shot
+if ge add idx ulong 3 ac
+ret int 1
+end
+ls5 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid5 = cli_parse_u64 a2 ulong ls5
+lo5 = argread add idx ulong 2 cli_out_path ulong 0 ulong 256
+put cli_out_len 0 ulong lo5
+cli_load_tok add idx ulong 3
+cr_reset
+cr_str tc_get
+cr_str tc_p_spfx
+cr_u64 sid5
+cr_str tc_s_shot
+cli_build_headers false
+ret cli_exec_http true
+end
+if cli_eq a1 clen tc_c_launch
+if ge add idx ulong 3 ac
+ret int 1
+end
+ls6 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid6 = cli_parse_u64 a2 ulong ls6
+lc6 = argread add idx ulong 2 a3 ulong 0 ulong 256
+cli_load_tok add idx ulong 3
+cb_reset
+cb_str tc_j_c
+cb_slice a3 ulong lc6
+cb_str tc_j_qend
+cr_reset
+cr_str tc_post
+cr_str tc_p_spfx
+cr_u64 sid6
+cr_str tc_s_launch
+cli_build_headers true
+ret cli_exec_http false
+end
+if cli_eq a1 clen tc_c_destroy
+if ge add idx ulong 2 ac
+ret int 1
+end
+ls7 = argread add idx ulong 1 a2 ulong 0 ulong 256
+sid7 = cli_parse_u64 a2 ulong ls7
+cli_load_tok add idx ulong 2
+cb_reset
+cb_str tc_j_x
+cb_byte uchar 48
+cb_str tc_j_end
+cr_reset
+cr_str tc_post
+cr_str tc_p_spfx
+cr_u64 sid7
+cr_str tc_s_destroy
+cli_build_headers true
+ret cli_exec_http false
+end
+w5 = write int 2 tc_usage ulong 0 len tc_usage
+ret int 1
+end

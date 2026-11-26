@@ -1,0 +1,217 @@
+note omega-seats src/png.om: pure-Omega RFC 2083 PNG + RFC 1950 stored-DEFLATE encoder
+note Zero zlib, zero libpng, zero C. Computes IEEE 802.3 CRC-32 and Adler-32 natively.
+
+fn png_hdr_u32_be off ulong v ulong to void
+put tmp_png_hdr off uchar and shr v ulong 24 ulong 255
+put tmp_png_hdr add off ulong 1 uchar and shr v ulong 16 ulong 255
+put tmp_png_hdr add off ulong 2 uchar and shr v ulong 8 ulong 255
+put tmp_png_hdr add off ulong 3 uchar and v ulong 255
+end
+
+fn png_chk_u32_be off ulong v ulong to void
+put tmp_png_chunk off uchar and shr v ulong 24 ulong 255
+put tmp_png_chunk add off ulong 1 uchar and shr v ulong 16 ulong 255
+put tmp_png_chunk add off ulong 2 uchar and shr v ulong 8 ulong 255
+put tmp_png_chunk add off ulong 3 uchar and v ulong 255
+end
+
+fn png_chk_u16_le off ulong v ulong to void
+put tmp_png_chunk off uchar and v ulong 255
+put tmp_png_chunk add off ulong 1 uchar and shr v ulong 8 ulong 255
+end
+
+fn png_send_hdr fd int is_sock bool off ulong n ulong to bool
+done = ulong 0
+k = long 0
+while lt done n bound 64
+if is_sock
+k = sendmsg fd tmp_png_hdr add off done sub n done int 0
+else
+k = write fd tmp_png_hdr add off done sub n done
+end
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+fn png_send_chk fd int is_sock bool off ulong n ulong to bool
+done = ulong 0
+k = long 0
+while lt done n bound 65536
+if is_sock
+k = sendmsg fd tmp_png_chunk add off done sub n done int 0
+else
+k = write fd tmp_png_chunk add off done sub n done
+end
+if le k long 0
+ret false
+end
+done = add done ulong k
+end
+ret true
+end
+
+fn png_init_crc to void
+if eq get png_crc_ready 0 ulong 1
+ret
+end
+i = ulong 0
+while lt i ulong 256 bound 256
+c = uint i
+b = ulong 0
+while lt b ulong 8 bound 8
+if ne and c uint 1 uint 0
+c = xor shr c uint 1 uint 0xedb88320
+else
+c = shr c uint 1
+end
+b = add b ulong 1
+end
+put png_crc_tbl i c
+i = add i ulong 1
+end
+put png_crc_ready 0 ulong 1
+end
+
+fn png_crc_step crc uint b uchar to uint
+idx = ulong and xor crc uint b uint 255
+t = get png_crc_tbl idx
+ret xor shr crc uint 8 t
+end
+
+fn png_crc_tag tag view uchar * to uint
+crc = uint 0xffffffff
+for i ulong 4
+crc = png_crc_step crc get tag i
+end
+ret crc
+end
+
+fn png_adler_reset to void
+put png_s1 0 ulong 1
+put png_s2 0 ulong 0
+end
+
+fn png_adler_byte b uchar to void
+s1 = rem add get png_s1 0 ulong b ulong 65521
+s2 = rem add get png_s2 0 s1 ulong 65521
+put png_s1 0 s1
+put png_s2 0 s2
+end
+
+note Emit a PNG chunk from tmp_png_chunk[0..dlen) directly to fd or sock
+fn png_emit_chunk_fd fd int is_sock bool tag view uchar * dlen ulong to bool
+png_init_crc
+png_hdr_u32_be ulong 0 dlen
+for i ulong 4
+put tmp_png_hdr add ulong 4 i get tag i
+end
+crc = png_crc_tag tag
+j = ulong 0
+while lt j dlen bound 65536
+crc = png_crc_step crc get tmp_png_chunk j
+j = add j ulong 1
+end
+crc = xor crc uint 0xffffffff
+png_hdr_u32_be ulong 8 ulong crc
+if not png_send_hdr fd is_sock ulong 0 ulong 8
+ret false
+end
+if gt dlen ulong 0
+if not png_send_chk fd is_sock ulong 0 dlen
+ret false
+end
+end
+ret png_send_hdr fd is_sock ulong 8 ulong 4
+end
+
+note Emit PNG 8-byte signature + IHDR chunk (8-bit RGB, color_type=2)
+fn png_write_header fd int is_sock bool w ulong h ulong to bool
+put tmp_png_hdr 0 uchar 137
+put tmp_png_hdr 1 uchar 80
+put tmp_png_hdr 2 uchar 78
+put tmp_png_hdr 3 uchar 71
+put tmp_png_hdr 4 uchar 13
+put tmp_png_hdr 5 uchar 10
+put tmp_png_hdr 6 uchar 26
+put tmp_png_hdr 7 uchar 10
+if not png_send_hdr fd is_sock ulong 0 ulong 8
+ret false
+end
+png_chk_u32_be ulong 0 w
+png_chk_u32_be ulong 4 h
+put tmp_png_chunk 8 uchar 8
+put tmp_png_chunk 9 uchar 2
+put tmp_png_chunk 10 uchar 0
+put tmp_png_chunk 11 uchar 0
+put tmp_png_chunk 12 uchar 0
+if not png_emit_chunk_fd fd is_sock t_ihdr ulong 13
+ret false
+end
+note First IDAT emits the 2-byte zlib header 0x78 0x01
+put tmp_png_chunk 0 uchar 0x78
+put tmp_png_chunk 1 uchar 0x01
+png_adler_reset
+ret png_emit_chunk_fd fd is_sock t_idat ulong 2
+end
+
+note Emit one RGB scanline (already in tmp_row[0..w*3)) as one stored DEFLATE IDAT chunk
+fn png_write_rgb_row fd int is_sock bool w ulong is_last bool to bool
+raw_len = add ulong 1 mul w ulong 3
+if gt add raw_len ulong 9 ulong 65530
+ret false
+end
+if is_last
+put tmp_png_chunk 0 uchar 1
+else
+put tmp_png_chunk 0 uchar 0
+end
+png_chk_u16_le ulong 1 raw_len
+nlen = xor raw_len ulong 0xffff
+png_chk_u16_le ulong 3 nlen
+put tmp_png_chunk 5 uchar 0
+png_adler_byte uchar 0
+nrgb = mul w ulong 3
+i = ulong 0
+while lt i nrgb bound 32768
+b = get tmp_row i
+put tmp_png_chunk add ulong 6 i b
+png_adler_byte b
+i = add i ulong 1
+end
+dlen = add ulong 5 raw_len
+if is_last
+adler = or shl get png_s2 0 ulong 16 get png_s1 0
+png_chk_u32_be dlen adler
+dlen = add dlen ulong 4
+end
+ret png_emit_chunk_fd fd is_sock t_idat dlen
+end
+
+fn png_write_iend fd int is_sock bool to bool
+ret png_emit_chunk_fd fd is_sock t_iend ulong 0
+end
+
+note Convert BGRX/BGRA pixels in tmp_fb_scan[0..w*4) into RGB in tmp_row[0..w*3)
+fn bgrx_to_rgb_row w ulong to void
+x = ulong 0
+while lt x w bound 8192
+si = mul x ulong 4
+di = mul x ulong 3
+put tmp_row di get tmp_fb_scan add si ulong 2
+put tmp_row add di ulong 1 get tmp_fb_scan add si ulong 1
+put tmp_row add di ulong 2 get tmp_fb_scan si
+x = add x ulong 1
+end
+end
+
+note Exact byte size of a PNG emitted by png_write_header + h * png_write_rgb_row + png_write_iend
+fn png_calc_size w ulong h ulong to ulong
+base = ulong 59
+row_raw = add ulong 1 mul w ulong 3
+per_row = add ulong 17 row_raw
+ret add add base mul h per_row ulong 4
+end
