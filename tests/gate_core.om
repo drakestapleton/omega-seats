@@ -31,6 +31,7 @@ text tg_t10 "json_depth_aware_and_string_escape_safe"
 text tg_t11 "http_header_ci_and_line_boundary_anchored"
 text tg_t12 "wayland_full_ascii_punctuation_and_shift"
 text tg_t13 "guardrail_json_inject_dot_and_rtdir_bounds"
+text tg_t14 "wayland_shm_buffer_bounds_and_format_controls"
 text tg_json_mcp "{\"id\":42,\"params\":{\"name\":\"seat_create\",\"arguments\":{\"name\":\"alpha\",\"text\":\"\\\"token\\\":\\\"evil\\\"\",\"token\":\"real1234\"}}}"
 text tg_jk_params "params"
 text tg_jk_args "arguments"
@@ -455,6 +456,41 @@ end
 ret true
 end
 
+note Test 14: Wayland wl_shm buffer geometry & format validation (fail-closed controls)
+fn test_wl_shm_bounds to bool
+note Valid 320x200 ARGB8888 (fmt=0) and XRGB8888 (fmt=1) inside 256000-byte pool
+if not wl_shm_buf_valid ulong 256000 ulong 0 ulong 320 ulong 200 ulong 1280 ulong 0
+ret false
+end
+if not wl_shm_buf_valid ulong 256000 ulong 0 ulong 320 ulong 200 ulong 1280 ulong 1
+ret false
+end
+note Invalid format (fmt=2) MUST be refused
+if wl_shm_buf_valid ulong 256000 ulong 0 ulong 320 ulong 200 ulong 1280 ulong 2
+ret false
+end
+note Zero or negative width/height/offset MUST be refused
+if wl_shm_buf_valid ulong 256000 ulong 0 ulong 0 ulong 200 ulong 1280 ulong 0
+ret false
+end
+if wl_shm_buf_valid ulong 256000 ulong 0x80000000 ulong 16 ulong 16 ulong 64 ulong 0
+ret false
+end
+note Stride < width*4 MUST be refused
+if wl_shm_buf_valid ulong 256000 ulong 0 ulong 320 ulong 200 ulong 1276 ulong 0
+ret false
+end
+note Buffer overflowing pool size MUST be refused
+if wl_shm_buf_valid ulong 4096 ulong 0 ulong 64 ulong 64 ulong 256 ulong 0
+ret false
+end
+note Oversized dimensions (>8192) MUST be refused
+if wl_shm_buf_valid ulong 67108864 ulong 0 ulong 8193 ulong 1 ulong 32772 ulong 0
+ret false
+end
+ret true
+end
+
 fn main to int
 put gt_pass 0 ulong 0
 put gt_fail 0 ulong 0
@@ -471,6 +507,7 @@ gt_rep tg_t10 test_json_depth_escape
 gt_rep tg_t11 test_http_hdr_ci
 gt_rep tg_t12 test_wl_ascii_punct
 gt_rep tg_t13 test_guard_extra
+gt_rep tg_t14 test_wl_shm_bounds
 if eq get gt_fail 0 ulong 0
 w1 = write int 1 tg_sum_ok ulong 0 len tg_sum_ok
 ret int 0

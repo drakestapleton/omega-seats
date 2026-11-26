@@ -114,6 +114,37 @@ end
 ret true
 end
 
+note Flush assembled Wayland message in tmp_msg[0..mlen) with one SCM_RIGHTS fd via sendfd
+fn wlm_send_fd fd int pass_fd int to bool
+mlen = wlm_finish
+if eq mlen ulong 0
+ret false
+end
+done = ulong 0
+sent_fd = false
+while lt done mlen bound 8192
+k = long 0
+if not sent_fd
+k = sendfd fd pass_fd tmp_msg done sub mlen done
+else
+k = sendmsg fd tmp_msg done sub mlen done int 0
+end
+if eq k long -11
+wi = waitio fd int 4 long 5000000
+if le wi long 0
+ret false
+end
+continue
+end
+if le k long 0
+ret false
+end
+sent_fd = true
+done = add done ulong k
+end
+ret true
+end
+
 note Read u32 LE from client c's receive buffer at offset off
 fn wlr_u32 c ulong off ulong to ulong
 base = add mul c ulong 4096 off

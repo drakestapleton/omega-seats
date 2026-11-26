@@ -51,7 +51,19 @@ end
 for c ulong 32
 put wc_active c ulong 0
 put wc_fd c int -1
+put wc_rx_fd c int -1
+put wc_att_buf c uint 0
+put wc_att_x c ulong 0
+put wc_att_y c ulong 0
 end
+for p2 ulong 64
+put wp_active p2 ulong 0
+put wp_fd p2 int -1
+put wp_refs p2 ulong 0
+put wb_active p2 ulong 0
+end
+put g_xkb_fd 0 int -1
+put tmp_nul 0 uchar 0
 for h ulong 16
 put hc_active h ulong 0
 put hc_fd h int -1

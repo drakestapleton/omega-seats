@@ -63,7 +63,7 @@ put s_wl_clients_cnt slot ulong 0
 ret true
 end
 
-note Disconnect a single Wayland client slot cleanly
+note Disconnect a single Wayland client slot cleanly (closing any pending SCM_RIGHTS fds and shm pools)
 fn wl_client_drop c ulong to void
 if eq get wc_active c ulong 0
 ret
@@ -71,6 +71,30 @@ end
 fd = get wc_fd c
 if ge fd int 0
 cl = fclose fd
+end
+rfd = get wc_rx_fd c
+if ge rfd int 0
+cl_r = fclose rfd
+end
+for bi ulong 64
+if ne get wb_active bi ulong 0
+if eq get wb_client bi c
+put wb_active bi ulong 0
+end
+end
+end
+for pi ulong 64
+if ne get wp_active pi ulong 0
+if eq get wp_client pi c
+pfd = get wp_fd pi
+if ge pfd int 0
+cl_p = fclose pfd
+end
+put wp_active pi ulong 0
+put wp_fd pi int -1
+put wp_refs pi ulong 0
+end
+end
 end
 seat = get wc_seat c
 if lt seat MAX_SEATS
@@ -81,6 +105,7 @@ end
 end
 put wc_active c ulong 0
 put wc_fd c int -1
+put wc_rx_fd c int -1
 put wc_rx_len c ulong 0
 put wc_ptr_id c uint 0
 put wc_kbd_id c uint 0
@@ -89,6 +114,9 @@ put wc_xdg_surf_id c uint 0
 put wc_xdg_top_id c uint 0
 put wc_entered c ulong 0
 put wc_configured c ulong 0
+put wc_att_buf c uint 0
+put wc_att_x c ulong 0
+put wc_att_y c ulong 0
 end
 
 note Destroy a Wayland seat listener and drop all clients attached to that seat
@@ -164,6 +192,7 @@ end
 put wc_active cs ulong 1
 put wc_seat cs slot
 put wc_fd cs int cfd
+put wc_rx_fd cs int -1
 put wc_pid cs ppid
 put wc_uid cs puid
 put wc_rx_len cs ulong 0
@@ -174,6 +203,9 @@ put wc_xdg_surf_id cs uint 0
 put wc_xdg_top_id cs uint 0
 put wc_entered cs ulong 0
 put wc_configured cs ulong 0
+put wc_att_buf cs uint 0
+put wc_att_x cs ulong 0
+put wc_att_y cs ulong 0
 wlo_clear cs
 put s_wl_clients_cnt slot add get s_wl_clients_cnt slot ulong 1
 end
@@ -373,7 +405,390 @@ end
 put s_title_len seat cp
 end
 
+note Lazily allocate a memfd holding our US-QWERTY XKB keymap (+ trailing NUL) for wl_keyboard.keymap
+fn wl_ensure_xkb_fd to int
+cur = get g_xkb_fd 0
+if ge cur int 0
+ret cur
+end
+mfd = memfd t_xkb_name ulong 0 len t_xkb_name int 0
+if lt mfd long 0
+ret int -1
+end
+klen = len t_xkb_keymap
+w1 = pwrite int mfd t_xkb_keymap ulong 0 klen long 0
+if ne w1 long klen
+cl = fclose int mfd
+ret int -1
+end
+put tmp_nul 0 uchar 0
+w2 = pwrite int mfd tmp_nul ulong 0 ulong 1 long klen
+if ne w2 long 1
+cl2 = fclose int mfd
+ret int -1
+end
+put g_xkb_fd 0 int mfd
+ret int mfd
+end
+
+note Emit wl_keyboard.keymap(format=1 XKB_V1, fd, size=len+1) via SCM_RIGHTS sendfd
+fn wl_send_keymap fd int kid ulong to void
+kfd = wl_ensure_xkb_fd
+if lt kfd int 0
+ret
+end
+wlm_begin kid ulong 0
+wlm_u32 ulong 1
+wlm_u32 add len t_xkb_keymap ulong 1
+ok = wlm_send_fd fd kfd
+end
+
+note Find an active wl_shm_pool slot for client c and object id oid (returns MAX_WL_POOLS if absent)
+fn wl_pool_find c ulong oid uint to ulong
+for i ulong 64
+if eq get wp_active i ulong 1
+if and eq get wp_client i c eq get wp_oid i oid
+ret i
+end
+end
+end
+ret MAX_WL_POOLS
+end
+
+note Find an active wl_buffer slot for client c and object id oid (returns MAX_WL_BUFS if absent)
+fn wl_buf_find c ulong oid uint to ulong
+for i ulong 64
+if ne get wb_active i ulong 0
+if and eq get wb_client i c eq get wb_oid i oid
+ret i
+end
+end
+end
+ret MAX_WL_BUFS
+end
+
+note Release one buffer reference on pool slot ps; close fd if client already destroyed the pool
+fn wl_pool_unref ps ulong to void
+if ge ps MAX_WL_POOLS
+ret
+end
+rc = get wp_refs ps
+if gt rc ulong 0
+rc = sub rc ulong 1
+put wp_refs ps rc
+end
+if and eq get wp_active ps ulong 2 eq rc ulong 0
+pfd = get wp_fd ps
+if ge pfd int 0
+cl = fclose pfd
+end
+put wp_fd ps int -1
+put wp_active ps ulong 0
+end
+end
+
+note Handle wl_shm.create_pool(id: new_id, fd: SCM_RIGHTS, size: int) — fail-closed on missing/invalid fd or size
+fn wl_handle_shm_create_pool c ulong oid ulong off ulong mlen ulong to void
+fd = get wc_fd c
+rfd = get wc_rx_fd c
+put wc_rx_fd c int -1
+if ne mlen ulong 16
+if ge rfd int 0
+cl0 = fclose rfd
+end
+wl_emit_error fd oid ulong 2 t_wl_shm_err
+wl_client_drop c
+ret
+end
+if lt rfd int 0
+wl_emit_error fd oid ulong 2 t_wl_shm_err
+wl_client_drop c
+ret
+end
+pid = wlr_u32 c add off ulong 8
+psz = wlr_u32 c add off ulong 12
+if or eq psz ulong 0 or ge psz ulong 0x80000000 gt psz MAX_WL_POOL_BYTES
+cl1 = fclose rfd
+wl_emit_error fd oid ulong 1 t_wl_shm_err
+wl_client_drop c
+ret
+end
+fsz = fseek rfd long 0 int 2
+if lt fsz long psz
+cl2 = fclose rfd
+wl_emit_error fd oid ulong 2 t_wl_shm_err
+wl_client_drop c
+ret
+end
+ps = MAX_WL_POOLS
+for i ulong 64
+if eq get wp_active i ulong 0
+ps = i
+break
+end
+end
+if ge ps MAX_WL_POOLS
+cl3 = fclose rfd
+wl_emit_error fd oid ulong 2 t_wl_shm_err
+wl_client_drop c
+ret
+end
+if not wlo_set c uint pid WLO_SHM_POOL
+cl4 = fclose rfd
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+put wp_active ps ulong 1
+put wp_client ps c
+put wp_oid ps uint pid
+put wp_fd ps rfd
+put wp_size ps psz
+put wp_refs ps ulong 0
+end
+
+note Validate wl_shm_pool.create_buffer geometry against pool_size (pure helper also tested in gate-core)
+fn wl_shm_buf_valid psz ulong boff ulong bw ulong bh ulong bstr ulong bfmt ulong to bool
+if and ne bfmt ulong 0 ne bfmt ulong 1
+ret false
+end
+if or ge boff ulong 0x80000000 or eq bw ulong 0 ge bw ulong 0x80000000
+ret false
+end
+if or eq bh ulong 0 ge bh ulong 0x80000000
+ret false
+end
+if or gt bw ulong 8192 gt bh ulong 8192
+ret false
+end
+if or ge bstr ulong 0x80000000 gt bstr ulong 32768
+ret false
+end
+if lt bstr mul bw ulong 4
+ret false
+end
+need = add boff mul bh bstr
+if gt need psz
+ret false
+end
+ret true
+end
+
+fn wl_shm_buf_valid_slot ps ulong bs ulong to bool
+ret wl_shm_buf_valid get wp_size ps get wb_offset bs get wb_width bs get wb_height bs get wb_stride bs get wb_format bs
+end
+
+note Handle wl_shm_pool.create_buffer(id, offset, width, height, stride, format) — fail-closed on bad geometry/format
+fn wl_handle_pool_create_buf c ulong oid ulong off ulong mlen ulong to void
+fd = get wc_fd c
+if ne mlen ulong 32
+wl_emit_error fd oid ulong 1 t_wl_shm_err
+wl_client_drop c
+ret
+end
+ps = wl_pool_find c uint oid
+if ge ps MAX_WL_POOLS
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+bs = MAX_WL_BUFS
+for i ulong 64
+if eq get wb_active i ulong 0
+bs = i
+break
+end
+end
+if ge bs MAX_WL_BUFS
+wl_emit_error fd oid ulong 1 t_wl_shm_err
+wl_client_drop c
+ret
+end
+bid = wlr_u32 c add off ulong 8
+put wb_offset bs wlr_u32 c add off ulong 12
+put wb_width bs wlr_u32 c add off ulong 16
+put wb_height bs wlr_u32 c add off ulong 20
+put wb_stride bs wlr_u32 c add off ulong 24
+put wb_format bs wlr_u32 c add off ulong 28
+if not wl_shm_buf_valid_slot ps bs
+err_c = ulong 1
+if and ne get wb_format bs ulong 0 ne get wb_format bs ulong 1
+err_c = ulong 0
+end
+wl_emit_error fd oid err_c t_wl_shm_err
+wl_client_drop c
+ret
+end
+if not wlo_set c uint bid WLO_BUFFER
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+put wb_active bs ulong 1
+put wb_client bs c
+put wb_oid bs uint bid
+put wb_pool bs ps
+put wp_refs ps add get wp_refs ps ulong 1
+end
+
+fn wl_handle_pool_destroy c ulong oid ulong to void
+ps = wl_pool_find c uint oid
+if lt ps MAX_WL_POOLS
+if eq get wp_refs ps ulong 0
+pfd = get wp_fd ps
+if ge pfd int 0
+cl = fclose pfd
+end
+put wp_fd ps int -1
+put wp_active ps ulong 0
+else
+put wp_active ps ulong 2
+end
+end
+wlo_del c uint oid
+end
+
+fn wl_handle_pool_resize c ulong oid ulong off ulong mlen ulong to void
+fd = get wc_fd c
+if ne mlen ulong 12
+wl_emit_error fd oid ulong 1 t_wl_shm_err
+wl_client_drop c
+ret
+end
+ps = wl_pool_find c uint oid
+if ge ps MAX_WL_POOLS
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+nsz = wlr_u32 c add off ulong 8
+if or lt nsz get wp_size ps or ge nsz ulong 0x80000000 gt nsz MAX_WL_POOL_BYTES
+wl_emit_error fd oid ulong 1 t_wl_shm_err
+wl_client_drop c
+ret
+end
+fsz = fseek get wp_fd ps long 0 int 2
+if lt fsz long nsz
+wl_emit_error fd oid ulong 2 t_wl_shm_err
+wl_client_drop c
+ret
+end
+put wp_size ps nsz
+end
+
+fn wl_handle_buf_destroy c ulong oid ulong to void
+bs = wl_buf_find c uint oid
+if lt bs MAX_WL_BUFS
+ps = get wb_pool bs
+put wb_active bs ulong 0
+wl_pool_unref ps
+end
+if eq get wc_att_buf c uint oid
+put wc_att_buf c uint 0
+end
+wlo_del c uint oid
+end
+
+fn wl_handle_surf_attach c ulong oid ulong off ulong mlen ulong to void
+fd = get wc_fd c
+if ne mlen ulong 20
+wl_emit_error fd oid ulong 1 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+bid = wlr_u32 c add off ulong 8
+ax = wlr_u32 c add off ulong 12
+ay = wlr_u32 c add off ulong 16
+if eq bid ulong 0
+put wc_att_buf c uint 0
+put wc_att_x c ulong 0
+put wc_att_y c ulong 0
+ret
+end
+if ne wlo_kind c uint bid WLO_BUFFER
+wl_emit_error fd oid ulong 0 t_wl_bad_msg
+wl_client_drop c
+ret
+end
+if ge ax ulong 0x80000000
+ax = ulong 0
+end
+if ge ay ulong 0x80000000
+ay = ulong 0
+end
+put wc_att_buf c uint bid
+put wc_att_x c ax
+put wc_att_y c ay
+end
+
+fn wl_blit_one bs ulong seat ulong c ulong y ulong cbytes ulong to bool
+pfd = get wp_fd get wb_pool bs
+fbfd = get s_fb_fd seat
+soff = mul y get wb_stride bs
+soff = add soff get wb_offset bs
+doff = add get wc_att_y c y
+doff = mul doff get s_width seat
+doff = add doff get wc_att_x c
+doff = mul doff ulong 4
+pr = pread pfd tmp_fb_scan ulong 0 cbytes long soff
+if ne pr long cbytes
+ret false
+end
+pw = pwrite fbfd tmp_fb_scan ulong 0 cbytes long doff
+ret eq pw long cbytes
+end
+
+note Composite rows from wl_buffer bs onto seat framebuffer (kept lean for register budget)
+fn wl_blit_rows bs ulong seat ulong c ulong to void
+if or ge get wc_att_x c get s_width seat ge get wc_att_y c get s_height seat
+ret
+end
+cw = get wb_width bs
+if gt add get wc_att_x c cw get s_width seat
+cw = sub get s_width seat get wc_att_x c
+end
+ch = get wb_height bs
+if gt add get wc_att_y c ch get s_height seat
+ch = sub get s_height seat get wc_att_y c
+end
+cw = mul cw ulong 4
+if gt cw ulong 32768
+cw = ulong 32768
+end
+y = ulong 0
+while lt y ch bound 8192
+if not wl_blit_one bs seat c y cw
+break
+end
+y = add y ulong 1
+end
+end
+
+note Composite the client's attached wl_shm buffer into the seat framebuffer (exact BGRA/BGRX byte order) and emit wl_buffer.release
+fn wl_composite_attached c ulong seat ulong fd int to void
+bid = get wc_att_buf c
+if eq bid uint 0
+ret
+end
+put wc_att_buf c uint 0
+bs = wl_buf_find c bid
+if ge bs MAX_WL_BUFS
+ret
+end
+ps = get wb_pool bs
+if ge ps MAX_WL_POOLS
+ret
+end
+if or lt get wp_fd ps int 0 lt get s_fb_fd seat int 0
+ret
+end
+wl_blit_rows bs seat c
+wlm_begin ulong bid ulong 0
+ok_rel = wlm_send fd
+end
+
 fn wl_handle_surf_commit c ulong seat ulong fd int to void
+wl_composite_attached c seat fd
 put s_frames seat add get s_frames seat ulong 1
 if eq get wc_configured c ulong 0
 xs = get wc_xdg_surf_id c
@@ -458,6 +873,36 @@ ret
 end
 ret
 end
+note wl_shm (4): op 0 = create_pool(id, fd, size)
+if eq kind WLO_SHM
+if eq op ulong 0
+wl_handle_shm_create_pool c oid off mlen
+end
+ret
+end
+note wl_shm_pool (15): op 0 = create_buffer, op 1 = destroy, op 2 = resize
+if eq kind WLO_SHM_POOL
+if eq op ulong 0
+wl_handle_pool_create_buf c oid off mlen
+ret
+end
+if eq op ulong 1
+wl_handle_pool_destroy c oid
+ret
+end
+if eq op ulong 2
+wl_handle_pool_resize c oid off mlen
+ret
+end
+ret
+end
+note wl_buffer (16): op 0 = destroy
+if eq kind WLO_BUFFER
+if eq op ulong 0
+wl_handle_buf_destroy c oid
+end
+ret
+end
 note wl_seat (6)
 if eq kind WLO_SEAT
 if eq op ulong 0
@@ -474,6 +919,7 @@ if ge mlen ulong 12
 kid = wlr_u32 c add off ulong 8
 ok5 = wlo_set c uint kid WLO_KEYBOARD
 put wc_kbd_id c uint kid
+wl_send_keymap fd kid
 wl_maybe_enter c
 end
 ret
@@ -505,14 +951,22 @@ end
 end
 ret
 end
-note wl_surface (9)
+note wl_surface (9): op 0=destroy, 1=attach, 2=damage, 3=frame, 6=commit
 if eq kind WLO_SURFACE
 if eq op ulong 0
 wlo_del c uint oid
 if eq get wc_surf_id c uint oid
 put wc_surf_id c uint 0
 put wc_entered c ulong 0
+put wc_att_buf c uint 0
 end
+ret
+end
+if eq op ulong 1
+wl_handle_surf_attach c oid off mlen
+ret
+end
+if eq op ulong 2
 ret
 end
 if eq op ulong 3
@@ -613,7 +1067,18 @@ end
 ret ne and mlen ulong 3 ulong 0
 end
 
-note Read available bytes from Wayland client c and dispatch all complete messages
+fn rx_fd_decode to int
+u = ulong get tmp_rx_fd 0
+u = or u shl ulong get tmp_rx_fd 1 ulong 8
+u = or u shl ulong get tmp_rx_fd 2 ulong 16
+u = or u shl ulong get tmp_rx_fd 3 ulong 24
+if ge u ulong 0x80000000
+ret int -1
+end
+ret int uint u
+end
+
+note Read available bytes (plus any SCM_RIGHTS fd via recvfd) from Wayland client c and dispatch all complete messages
 fn wl_client_read c ulong to void
 if eq get wc_active c ulong 0
 ret
@@ -624,13 +1089,25 @@ if ge cur ulong 4000
 wl_client_drop c
 ret
 end
-k = recv fd wc_rx_buf add mul c ulong 4096 cur sub ulong 4096 cur int 0
+put tmp_rx_fd 0 uchar 255
+put tmp_rx_fd 1 uchar 255
+put tmp_rx_fd 2 uchar 255
+put tmp_rx_fd 3 uchar 255
+k = recvfd fd wc_rx_buf add mul c ulong 4096 cur sub ulong 4096 cur tmp_rx_fd ulong 0 ulong 4
 if eq k long -11
 ret
 end
 if le k long 0
 wl_client_drop c
 ret
+end
+rfd = rx_fd_decode
+if ge rfd int 0
+old_fd = get wc_rx_fd c
+if ge old_fd int 0
+cl_old = fclose old_fd
+end
+put wc_rx_fd c rfd
 end
 tot = add cur ulong k
 pos = ulong 0
@@ -654,6 +1131,13 @@ end
 pos = add pos mlen
 end
 wl_rx_compact c pos tot
+if eq get wc_rx_len c ulong 0
+rem_fd = get wc_rx_fd c
+if ge rem_fd int 0
+cl_rem = fclose rem_fd
+put wc_rx_fd c int -1
+end
+end
 end
 
 note Inject pointer motion ONLY into clients bound to `seat` (clamped to display bounds, ZERO cross-seat bleed!)

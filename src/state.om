@@ -12,6 +12,9 @@ const MAX_RT_DIR_LEN ulong 90
 const MAX_WL_CLIENTS ulong 32
 const MAX_WL_OBJS ulong 64
 const WL_OBJ_STRIDE ulong 64
+const MAX_WL_POOLS ulong 64
+const MAX_WL_BUFS ulong 64
+const MAX_WL_POOL_BYTES ulong 67108864
 const MAX_HTTP_CONNS ulong 16
 const HTTP_CONN_STRIDE ulong 8192
 const MAX_SEAT_PROCS ulong 64
@@ -37,6 +40,8 @@ const WLO_XDG_WM ulong 11
 const WLO_XDG_SURF ulong 12
 const WLO_XDG_TOP ulong 13
 const WLO_OMEGA_SHM ulong 14
+const WLO_SHM_POOL ulong 15
+const WLO_BUFFER ulong 16
 
 note Seat table (indexed 0 .. MAX_SEATS-1)
 global s_state ulong 32
@@ -107,9 +112,32 @@ global wc_entered ulong 32
 global wc_configured ulong 32
 global wc_rx_len ulong 32
 global wc_rx_buf uchar 131072
+global wc_rx_fd int 32
+global wc_att_buf uint 32
+global wc_att_x ulong 32
+global wc_att_y ulong 32
 note Per-client Wayland object table: 32 clients * 64 objects = 2048 slots
 global wc_obj_id uint 2048
 global wc_obj_kind ulong 2048
+note Wayland wl_shm_pool and wl_buffer tables (SCM_RIGHTS memfd pixel pools)
+global wp_active ulong 64
+global wp_client ulong 64
+global wp_oid uint 64
+global wp_fd int 64
+global wp_size ulong 64
+global wp_refs ulong 64
+global wb_active ulong 64
+global wb_client ulong 64
+global wb_oid uint 64
+global wb_pool ulong 64
+global wb_offset ulong 64
+global wb_width ulong 64
+global wb_height ulong 64
+global wb_stride ulong 64
+global wb_format ulong 64
+global g_xkb_fd int 1
+global tmp_rx_fd uchar 4
+global tmp_nul uchar 1
 
 note Child process tracking table (host apps launched inside seats)
 global proc_active ulong 64
@@ -205,3 +233,6 @@ text t_om_shm "omega_seat_shm_v1"
 text t_om_make "Omega"
 text t_om_model "VirtualSeat"
 text t_wl_bad_msg "protocol error"
+text t_wl_shm_err "invalid shm pool or buffer"
+text t_xkb_name "omega-xkb"
+text t_xkb_keymap "xkb_keymap {\nxkb_keycodes \"om\" { minimum=8; maximum=255; <ESC>=9; <AE01>=10; <AE02>=11; <AE03>=12; <AE04>=13; <AE05>=14; <AE06>=15; <AE07>=16; <AE08>=17; <AE09>=18; <AE10>=19; <BKSP>=22; <TAB>=23; <AD01>=24; <AD02>=25; <AD03>=26; <AD04>=27; <AD05>=28; <AD06>=29; <AD07>=30; <AD08>=31; <AD09>=32; <AD10>=33; <RTRN>=36; <AC01>=38; <AC02>=39; <AC03>=40; <AC04>=41; <AC05>=42; <AC06>=43; <AC07>=44; <AC08>=45; <AC09>=46; <LFSH>=50; <AB01>=52; <AB02>=53; <AB03>=54; <AB04>=55; <AB05>=56; <AB06>=57; <AB07>=58; <SPCE>=65; };\nxkb_types \"om\" { virtual_modifiers NumLock; type \"TWO_LEVEL\" { modifiers=Shift; map[Shift]=Level2; level_name[Level1]=\"Base\"; level_name[Level2]=\"Shift\"; }; };\nxkb_compatibility \"om\" { interpret Any+AnyOf(all) { action=SetMods(modifiers=modMapMods); }; };\nxkb_symbols \"om\" {\n  key <ESC> { [ Escape ] };\n  key <AE01> { [ 1, exclam ] }; key <AE02> { [ 2, at ] }; key <AE03> { [ 3, numbersign ] };\n  key <AE04> { [ 4, dollar ] }; key <AE05> { [ 5, percent ] }; key <AE06> { [ 6, asciicircum ] };\n  key <AE07> { [ 7, ampersand ] }; key <AE08> { [ 8, asterisk ] }; key <AE09> { [ 9, parenleft ] }; key <AE10> { [ 0, parenright ] };\n  key <BKSP> { [ BackSpace ] }; key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] }; key <SPCE> { [ space ] };\n  key <LFSH> { [ Shift_L ] }; modifier_map Shift { <LFSH> };\n  key <AD01> { [ q, Q ] }; key <AD02> { [ w, W ] }; key <AD03> { [ e, E ] }; key <AD04> { [ r, R ] }; key <AD05> { [ t, T ] };\n  key <AD06> { [ y, Y ] }; key <AD07> { [ u, U ] }; key <AD08> { [ i, I ] }; key <AD09> { [ o, O ] }; key <AD10> { [ p, P ] };\n  key <AC01> { [ a, A ] }; key <AC02> { [ s, S ] }; key <AC03> { [ d, D ] }; key <AC04> { [ f, F ] }; key <AC05> { [ g, G ] };\n  key <AC06> { [ h, H ] }; key <AC07> { [ j, J ] }; key <AC08> { [ k, K ] }; key <AC09> { [ l, L ] };\n  key <AB01> { [ z, Z ] }; key <AB02> { [ x, X ] }; key <AB03> { [ c, C ] }; key <AB04> { [ v, V ] }; key <AB05> { [ b, B ] };\n  key <AB06> { [ n, N ] }; key <AB07> { [ m, M ] };\n};\n};"

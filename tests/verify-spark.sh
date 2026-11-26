@@ -12,7 +12,7 @@ cleanup() {
   if [ -n "$WL0_PID" ]; then kill "$WL0_PID" 2>/dev/null || true; fi
   if [ -n "$WL1_PID" ]; then kill "$WL1_PID" 2>/dev/null || true; fi
   if [ -n "$DAEMON_PID" ]; then kill "$DAEMON_PID" 2>/dev/null || true; fi
-  rm -rf "$RTDIR" /tmp/omega-seats-gate-test.png /tmp/wl0.out /tmp/wl1.out /tmp/s0.png /tmp/s1.png /tmp/x0.png /tmp/x1.png /tmp/omega-seatsd-test.log /tmp/fake-omc-$$ /tmp/omega-seats-inst-$$ /tmp/omega-xev-verify.log
+  rm -rf "$RTDIR" /tmp/omega-seats-gate-test.png /tmp/wl0.out /tmp/wl1.out /tmp/s0.png /tmp/s1.png /tmp/shm0.png /tmp/x0.png /tmp/x1.png /tmp/omega-seatsd-test.log /tmp/fake-omc-$$ /tmp/omega-seats-inst-$$ /tmp/omega-xev-verify.log
 }
 trap cleanup EXIT
 
@@ -39,7 +39,7 @@ for b in bin/omega-seatsd bin/omega-seats bin/gate-core bin/wayland-client; do
   echo "PASS static_elf_zero_deps $b ($(wc -c < "$b") bytes, sha256=$(sha256sum "$b" | awk '{print $1}'))"
 done
 
-echo "=== 4. Run Pure-Omega Unit + Protocol + Tier-3 Aienux Gate (13/13) ==="
+echo "=== 4. Run Pure-Omega Unit + Protocol + Tier-3 Aienux Gate (14/14) ==="
 ./bin/gate-core
 python3 tests/verify_libwayland.py png /tmp/omega-seats-gate-test.png 8 8
 
@@ -109,6 +109,13 @@ echo "PASS wayland_sockets_created ($RTDIR/agent-$S0_ID, $RTDIR/agent-$S1_ID)"
 
 echo "--- 6c. Independent Upstream libwayland-client.so.0 Dual-Seat Roundtrip Oracle ---"
 python3 tests/verify_libwayland.py wayland "$RTDIR" "agent-$S0_ID" "agent-$S1_ID"
+
+echo "--- 6c2. Upstream libwayland-client.so.0 SCM_RIGHTS wl_shm.create_pool + wl_keyboard.keymap + PNG Composite + Negative Controls ---"
+python3 tests/verify_libwayland.py shm "$RTDIR" "agent-$S0_ID" 320 200 17,180,245
+./bin/omega-seats --port "$PORT" screenshot "$S0_ID" /tmp/shm0.png "$S0_TOK"
+python3 tests/verify_libwayland.py png /tmp/shm0.png 320 200 24 17,180,245
+./bin/omega-seats --port "$PORT" health | grep -q '"active_seats":2'
+echo "PASS libwayland_scm_rights_shm_composite_png_and_neg_controls"
 
 echo "--- 6d. Negative Control: Cross-Seat Lease Token Refusal (HTTP 403) ---"
 set +e
