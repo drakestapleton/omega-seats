@@ -1,0 +1,20 @@
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude='.git' --exclude='._*' --exclude='.DS_Store' --exclude='bin' --exclude='build' -cf - . \
+	  | ssh spark "mkdir -p ~/omega-seats && tar -xf - -C ~/omega-seats"
+sh macos/build-mac.sh
+[omega-seats] cross-compiling macos/omega-seats-mac.om via @ng a64 macho on spark...
+bin/omega-seats-mac: Mach-O 64-bit executable arm64
+-rwxr-xr-x@ 1 drakestapleton  staff    50K Nov 26 09:03 bin/omega-seats-mac
+OMEGA_SEATS_MAC_CHECK=1 ./bin/omega-seats-mac
+OMEGA-SEATS MACOS ARM64 MACH-O (PURE OMEGA)
+  frameworks_loaded: CoreGraphics+ApplicationServices+ScreenCaptureKit+AppKit+Foundation
+  CGVirtualDisplay_objc_classes: AVAILABLE
+  SCShareableContent_class: AVAILABLE
+  CGEventPostToPid_symbol: AVAILABLE
+  AXUIElement_symbols: AVAILABLE
+  active_displays: 2
+  accessibility_trusted: NO
+  screen_capture_preflight: NO
+  offscreen_drawer_origin_slot0: x=-1280 y=0 (isolated from physical main display)
+  guardrails_cross_seat_and_main_display: PASS
+  windowserver_boundary: single HID pointer seat on macOS; use AXUIElement/CGEventPostToPid for zero-mouse-theft
+OMEGA_SEATS_MAC_CHECK_PASS

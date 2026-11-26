@@ -4,6 +4,7 @@ build/
 ._*
 *.tmp
 *.log
+!evidence/*.log
 *.png
 *.raw
 /tmp/
