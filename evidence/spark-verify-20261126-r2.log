@@ -1,0 +1,106 @@
+COPYFILE_DISABLE=1 tar --no-xattrs --exclude='.git' --exclude='._*' --exclude='.DS_Store' --exclude='bin' --exclude='build' -cf - . \
+	  | ssh spark "mkdir -p ~/omega-seats && tar -xf - -C ~/omega-seats"
+ssh spark "cd ~/omega-seats && OMC=~/canon/omega-mv/seed/out/omc sh tests/verify-spark.sh"
+=== 1. Compiler Pin & Negative Control (Wrong omc SHA-256 Refusal) ===
+PASS negative_control_wrong_omc_sha256_refused (exit 69)
+=== 2. Build Pure Seeded OM-2 Binaries (AArch64 Static ELF) ===
+[omega-seats] target=a64linux omc=/home/drakestapleton/canon/omega-mv/seed/out/omc
+-rwxrwxr-x 1 drakestapleton drakestapleton  31K Nov 26 09:33 bin/omega-seats
+-rwxrwxr-x 1 drakestapleton drakestapleton 141K Nov 26 09:33 bin/omega-seatsd
+=== 3. Verify Zero Dynamic Dependencies (Static ELF — Zero C / libc / libX11 / libwayland) ===
+PASS static_elf_zero_deps bin/omega-seatsd (143484 bytes, sha256=c9827200f2d7c29c51bed9f74013e509d9ed8f0247fcea0326d2a74c8ab1d875)
+PASS static_elf_zero_deps bin/omega-seats (30736 bytes, sha256=3f6eed3bd4659bae96e2923be9864313a62ecfe433ff8988d87455008dfd8219)
+PASS static_elf_zero_deps bin/gate-core (94636 bytes, sha256=48aa14202251b7125c77ae16260eae3182be4400434ac6331cedf64de28b87e7)
+PASS static_elf_zero_deps bin/wayland-client (14612 bytes, sha256=7b7371a713199945dace5f0a207f4db43b751f739794c4be6cbc756f36d5d565)
+=== 4. Run Pure-Omega Unit + Protocol + Tier-3 Aienux Gate (13/13) ===
+PASS png_crc32_ieee_vector
+PASS png_adler32_rfc1950_vector
+PASS png_streaming_file_size_and_emit
+PASS guardrail_human_displays_refused
+PASS lease_cross_seat_token_isolation
+PASS wayland_wire_framing_and_obj_table
+PASS aienux_slab_wx_bounds_and_cap_rotation
+PASS aienux_spsc_ring_isolation_and_backpressure
+PASS aienux_uitree_hit_test_and_sensitive_redaction
+PASS json_depth_aware_and_string_escape_safe
+PASS http_header_ci_and_line_boundary_anchored
+PASS wayland_full_ascii_punctuation_and_shift
+PASS guardrail_json_inject_dot_and_rtdir_bounds
+GATE_CORE PASS
+PASS oracle_png_valid path=/tmp/omega-seats-gate-test.png dims=8x8 bytes=399
+=== 5. Cross-Compile Verification (Linux x86_64 Static ELF + QEMU User-Mode Gate) ===
+[omega-seats] target=x86linux omc=/home/drakestapleton/canon/omega-mv/seed/out/omc
+-rwxrwxr-x 1 drakestapleton drakestapleton 189K Nov 26 09:33 build/x86_64/omega-seats
+-rwxrwxr-x 1 drakestapleton drakestapleton 875K Nov 26 09:33 build/x86_64/omega-seatsd
+PASS cross_compile_x86_64_static_elf
+PASS png_crc32_ieee_vector
+PASS png_adler32_rfc1950_vector
+PASS png_streaming_file_size_and_emit
+PASS guardrail_human_displays_refused
+PASS lease_cross_seat_token_isolation
+PASS wayland_wire_framing_and_obj_table
+PASS aienux_slab_wx_bounds_and_cap_rotation
+PASS aienux_spsc_ring_isolation_and_backpressure
+PASS aienux_uitree_hit_test_and_sensitive_redaction
+PASS json_depth_aware_and_string_escape_safe
+PASS http_header_ci_and_line_boundary_anchored
+PASS wayland_full_ascii_punctuation_and_shift
+PASS guardrail_json_inject_dot_and_rtdir_bounds
+GATE_CORE PASS
+PASS qemu_x86_64_emulated_gate_core (emulated, not native x86 hardware)
+=== 5b. Deterministic 2-Pass Reproducibility + Startup Arg Guardrails ===
+PASS deterministic_2pass_reproducibility (bit-exact)
+PASS startup_arg_guardrails (invalid port and >90B runtime-dir refused)
+=== 6. Live Multi-Seat Daemon Verification (Tier 1: Wayland + X11 + MCP + Negative Controls) ===
+PASS daemon_health_check
+PASS cli_doctor
+--- 6a. Negative Control: Human Primary Seat Guardrail Refusal (wayland-0 -> HTTP 403) ---
+PASS negative_control_human_wayland0_refused (rc=2, {"ok":false,"error":"refused: human-seat guardrail violation"})
+--- 6b. Create TWO Parallel Native Pure-Omega Wayland Seats (agent-0 & agent-1) ---
+  Seat 0: {"seat_id":0,"name":"alpha","backend":"wayland","generation":1,"width":320,"height":200,"pointer":{"x":160,"y":100,"buttons":0},"events":0,"frames":0,"wayland_display":"agent-0","x11_display":null,"wayland_clients":0,"title":"","token":"d220939b20aadef893b3ea6f37d3ad5c"}
+  Seat 1: {"seat_id":1,"name":"beta","backend":"wayland","generation":2,"width":320,"height":200,"pointer":{"x":160,"y":100,"buttons":0},"events":0,"frames":0,"wayland_display":"agent-1","x11_display":null,"wayland_clients":0,"title":"","token":"43fbdf16672090be4182e8d848bdb0d5"}
+PASS wayland_sockets_created (/tmp/omega-seats-verify-3886407/agent-0, /tmp/omega-seats-verify-3886407/agent-1)
+--- 6c. Independent Upstream libwayland-client.so.0 Dual-Seat Roundtrip Oracle ---
+PASS oracle_libwayland_dual_roundtrip seat_a=agent-0 seat_b=agent-1 r_a=2 r_b=2
+--- 6d. Negative Control: Cross-Seat Lease Token Refusal (HTTP 403) ---
+PASS negative_control_cross_seat_token_refused (rc=2, {"ok":false,"error":"forbidden: invalid or cross-seat token"})
+--- 6e. Parallel Pure-Omega Wayland Clients + Independent Pointer/Key/Framebuffer Isolation ---
+  WL Client 0: WL_CLIENT_OK globals=6 x=111 y=155 btn=272 key=30 fb_painted=1
+  WL Client 1: WL_CLIENT_OK globals=6 x=275 y=145 btn=273 key=44 fb_painted=1
+PASS wayland_dual_seat_zero_interference (Seat0=(111,155,BTN_LEFT,KEY_A) vs Seat1=(275,145,BTN_RIGHT,KEY_Z))
+--- 6e2. Out-of-bounds Coordinate Clamp + Malformed Wayland Packet Negative Control ---
+PASS wayland_pointer_bounds_clamp (9999,9999 -> 319,199)
+PASS oracle_wayland_malformed_emits_wl_display_error err_obj=1 err_code=1
+PASS daemon_survived_malformed_wayland_client
+--- 6f. Live Pure-Omega PNG Screenshots from Both Wayland Seats + Independent Oracle ---
+PASS oracle_png_valid path=/tmp/s0.png dims=320x200 bytes=195663
+PASS oracle_png_valid path=/tmp/s1.png dims=320x200 bytes=195663
+--- 6g. Full MCP 8-Tool Suite + Security + Concurrency + Wayland/CLI Hardening ---
+PASS oracle_hardening_all_13_checks mcp_tools=8 slowloris_ms=0.7 wedged_300B_ms=6.3 orphans=0
+PASS mcp_8tools_and_hardening_regression_suite
+PASS wayland_seats_destroyed_cleanly
+--- 6g2. Fixed-Slot Admission Control Saturation (32 seats -> 33rd HTTP 503 -> Reclaim) ---
+PASS oracle_admission_503_and_reclaim slots=32 reclaimed_seat_id=0
+--- 6h. Live Parallel X11 Virtual Seats (Xvfb + Pure-Omega X11 Wire/XTEST/GetImage + Real xeyes) ---
+  X11 Seat 0: {"seat_id":0,"name":"x-alpha","backend":"x11","generation":37,"width":320,"height":200,"pointer":{"x":160,"y":100,"buttons":0},"events":0,"frames":0,"wayland_display":null,"x11_display":":90","wayland_clients":0,"title":"","token":"2e8bf3c6ebad93e273fff356b0bb6ee1"}
+  X11 Seat 1: {"seat_id":1,"name":"x-beta","backend":"x11","generation":38,"width":320,"height":200,"pointer":{"x":160,"y":100,"buttons":0},"events":0,"frames":0,"wayland_display":null,"x11_display":":91","wayland_clients":0,"title":"","token":"5119002d24cbbf911b8f8455fe1dc5bf"}
+PASS x11_pointer_bounds_clamp (9999,9999 -> 319,199)
+PASS x11_live_xev_keysym_receipt (H, i, !, shifted /key -> A)
+  Live X11 QueryPointer Seat 0: {"seat_id":0,"name":"x-alpha","backend":"x11","generation":37,"width":320,"height":200,"pointer":{"x":64,"y":128,"buttons":0},"events":21,"frames":0,"wayland_display":null,"x11_display":":90","wayland_clients":0,"title":""}
+  Live X11 QueryPointer Seat 1: {"seat_id":1,"name":"x-beta","backend":"x11","generation":38,"width":320,"height":200,"pointer":{"x":250,"y":170,"buttons":0},"events":1,"frames":0,"wayland_display":null,"x11_display":":91","wayland_clients":0,"title":""}
+PASS x11_dual_seat_live_querypointer_isolation
+PASS oracle_png_valid path=/tmp/x0.png dims=320x200 bytes=195663
+PASS oracle_png_valid path=/tmp/x1.png dims=320x200 bytes=195663
+PASS x11_dual_seat_live_getimage_png
+PASS x11_seats_destroyed_cleanly
+=== 7. Installer Smoke Test (--from-source & --verify-only in scratch prefix) ===
+[omega-seats] verifying installation under /tmp/omega-seats-inst-3886407/bin
+PASS /tmp/omega-seats-inst-3886407/bin/omega-seatsd sha256=c9827200f2d7c29c51bed9f74013e509d9ed8f0247fcea0326d2a74c8ab1d875
+PASS /tmp/omega-seats-inst-3886407/bin/omega-seats sha256=3f6eed3bd4659bae96e2923be9864313a62ecfe433ff8988d87455008dfd8219
+omega-seats 0.1.0 pure-omega
+omega-seats doctor (Linux pure-Omega host probe)
+  /usr/bin/Xvfb: AVAILABLE
+  /usr/bin/Xwayland: AVAILABLE
+  /dev/uinput: NOT_FOUND_OR_NO_ACCESS
+PASS installer_linux_scratch_prefix
+=== ALL SPARK VERIFICATION GATES PASSED ===

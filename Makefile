@@ -18,7 +18,14 @@ mac-build: spark-sync
 	sh macos/build-mac.sh
 
 mac-test: mac-build
-	OMEGA_SEATS_MAC_CHECK=1 ./bin/omega-seats-mac
+	OMEGA_SEATS_MAC_CHECK=1 ./bin/omega-seats-mac | grep -q 'OMEGA_SEATS_MAC_CHECK_PASS'
+	OMEGA_SEATS_MAC_CHECK=1 ./bin/omega-seats-mac | grep -q 'ax_self_app_ref: AVAILABLE'
+	if OMEGA_SEATS_MAC_CHECK=0 ./bin/omega-seats-mac | grep -q 'OMEGA_SEATS_MAC_CHECK_PASS'; then echo "FAIL: CHECK=0 matched!"; exit 1; fi
+	@t="/tmp/omega-seats-mac-inst-$$$$"; \
+	  trap 'rm -rf "$$t"' EXIT; \
+	  sh install.sh --from-source --prefix "$$t" >/dev/null && \
+	  sh install.sh --verify-only "$$t"
+	@echo "PASS mac_test_positive_negative_and_installer"
 
 clean:
 	rm -rf bin build

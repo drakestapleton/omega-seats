@@ -9,10 +9,11 @@ All control endpoints bind strictly to loopback **`127.0.0.1`** (default port `1
 ### Authorization
 - `POST /v1/seats/create` returns a one-time secret 32-char hex `"token"` (128-bit CSPRNG).
 - `GET /v1/seats` intentionally omits `"token"` so observers cannot hijack leased seats.
-- Every per-seat route `/v1/seats/<id>/*` requires the matching seat token via either:
-  - HTTP header `X-Seat-Token: <32-hex-token>` (recommended), or
+- Every per-seat route `/v1/seats/<id>/*` enforces strict HTTP method matching (`405 Method Not Allowed` on wrong verb, `404` on unknown route) and requires the matching seat token via either:
+  - HTTP header `X-Seat-Token: <32-hex-token>` (RFC 9110 case-insensitive, line-anchored, recommended), or
   - JSON body field `"token": "<32-hex-token>"`.
 - Missing, malformed, or cross-seat tokens return **`HTTP 403 Forbidden`**.
+- Oversized requests (`> 8100` bytes) return **`HTTP 413 Payload Too Large`**; idle/slowloris HTTP clients are swept after 2 s without stalling active connections.
 
 ### Endpoints
 
@@ -34,11 +35,12 @@ All control endpoints bind strictly to loopback **`127.0.0.1`** (default port `1
 
 ## 2. MCP JSON-RPC 2.0 Endpoint (`POST /mcp`)
 
-Supports standard Model Context Protocol JSON-RPC 2.0 requests:
+Supports standard Model Context Protocol JSON-RPC 2.0 requests (echoing the caller's exact `"id"` and parsing nested `params`/`arguments` with a depth-aware, string-escape-aware JSON object scanner):
 - `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
-- `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` — advertises `seat_create`, `seat_list`, `seat_move`, `seat_click`, `seat_type`, `seat_pointer`, `seat_launch`, `seat_destroy`.
-- `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"seat_move","arguments":{"seat_id":0,"x":77,"y":88,"token":"<TOK>"}}}`
-  - Enforces identical per-seat lease token authorization (`HTTP 403` + JSON-RPC error on wrong/cross-seat token).
+- `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` — advertises all 8 tools with full JSON Schema `inputSchema`: `seat_create`, `seat_list`, `seat_pointer`, `seat_move`, `seat_click`, `seat_type`, `seat_launch`, `seat_destroy`.
+- `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"<tool>","arguments":{...}}}`
+  - All 8 advertised tools execute end-to-end and return JSON-escaped structured tool output inside `result.content[0].text`.
+  - Enforces identical per-seat lease token authorization (`arguments.token` or `X-Seat-Token` header; `HTTP 403` + JSON-RPC `-32001` on wrong/cross-seat token), guardrail refusal (`HTTP 403` + `-32002`), and 32-seat admission limit (`HTTP 503` + `-32003`).
 
 ---
 

@@ -17,7 +17,7 @@ Today, letting an AI agent drive your desktop means choosing between two bad opt
 1. **Share your real desktop** — the agent steals your cursor (even with a "ghost mouse" overlay), moves windows across your screens, steals keyboard focus, and **cannot run two agents in parallel** because they fight over one mouse and one display.
 2. **Spin up heavy VMs / Docker containers** — gigabytes of RAM per agent, duplicate filesystems, broken local dev servers, sluggish nested graphics, and painful credential syncing.
 
-**`omega-seats` solves this at the display-seat layer** — giving each agent its own isolated virtual display, virtual pointer, virtual keyboard, cryptographic lease token, and live PNG screenshot pipeline directly on your host OS, compiled into a **`122 KiB` static binary (`ldd: not a dynamic executable`)**.
+**`omega-seats` solves this at the display-seat layer** — giving each agent its own isolated virtual display, virtual pointer, virtual keyboard, cryptographic lease token, and live PNG screenshot pipeline directly on your host OS, compiled into a **`141 KiB` static binary (`ldd: not a dynamic executable`)**.
 
 ```text
                     +-------------------------------------------+
@@ -26,7 +26,7 @@ Today, letting an AI agent drive your desktop means choosing between two bad opt
                     +-------------------------------------------+
 
                     +-------------------------------------------+
-                    | omega-seatsd (122 KiB pure-Omega ELF)     |
+                    | omega-seatsd (141 KiB pure-Omega ELF)     |
                     | 127.0.0.1:18610 REST JSON + MCP JSON-RPC  |
                     | Per-seat 128-bit CSPRNG lease token auth  |
                     +------+-----------------------------+------+
@@ -49,7 +49,7 @@ Today, letting an AI agent drive your desktop means choosing between two bad opt
 
 | Tier | Target Platform | Mechanism | Production Footprint | Honest Status & Boundaries |
 |---|---|---|---|---|
-| **Tier 1** | **Linux (`aarch64` / `x86_64`)** *(DGX Spark, Ubuntu/Fedora/Arch workstations)* | **Headless Multi-Seat Wayland Compositor** (`WAYLAND_DISPLAY=agent-N`, `SO_PEERCRED` UID check, zero root, zero `/dev/uinput`) **+** **Pure-Omega X11 Wire Client** (`Xvfb` `:90+`, per-seat CSPRNG `MIT-MAGIC-COOKIE-1`, raw `XTEST` + `GetImage` -> pure-Omega PNG) | `122 KiB` `omega-seatsd` + `36 KiB` `omega-seats` static ELF (zero `libc`, zero `libwayland`, zero `libX11`) | **EXERCISED & VERIFIED on DGX Spark AArch64** (x86_64 cross-compiled, native x86 run `NOT_RUN`). Pure-Omega Wayland speaks wire-exact Wayland verified by upstream `libwayland-client.so.0` + file-backed `omega_seat_shm_v1`; third-party `wl_shm` fd-passing awaits `SCM_RIGHTS` in `omc` ([RFC](docs/OMC-SCM-RIGHTS-RFC.md)); real third-party Linux GUI apps (`xeyes`, browsers, Electron) run today via the pure-Omega X11 backend (`-extension GLX`). |
+| **Tier 1** | **Linux (`aarch64` / `x86_64`)** *(DGX Spark, Ubuntu/Fedora/Arch workstations)* | **Headless Multi-Seat Wayland Compositor** (`WAYLAND_DISPLAY=agent-N`, `SO_PEERCRED` UID check, non-blocking sockets, zero root, zero `/dev/uinput`) **+** **Pure-Omega X11 Wire Client** (`Xvfb` `:90+`, per-seat CSPRNG `MIT-MAGIC-COOKIE-1`, raw `XTEST` + `GetImage` -> pure-Omega PNG) | `141 KiB` `omega-seatsd` + `31 KiB` `omega-seats` static ELF (zero `libc`, zero `libwayland`, zero `libX11`) | **EXERCISED & VERIFIED on DGX Spark AArch64** (`x86_64` static ELF cross-compiled + `gate-core` 13/13 passed under `qemu-x86_64` user-mode emulation; native x86 hardware `NOT_RUN`). Pure-Omega Wayland speaks wire-exact Wayland verified by upstream `libwayland-client.so.0` + file-backed `omega_seat_shm_v1`; third-party `wl_shm` fd-passing awaits `SCM_RIGHTS` in `omc` ([RFC](docs/OMC-SCM-RIGHTS-RFC.md)); real third-party Linux GUI apps (`xeyes`, `xev`, browsers, Electron) run today via the pure-Omega X11 backend (`-extension GLX`). |
 | **Tier 2** | **macOS Apple Silicon (`arm64`)** | Pure-Omega `@ng a64 macho` offscreen drawer worker (`macos/omega-seats-mac.om`): `CoreGraphics` (`CGVirtualDisplay*`, `CGEventPostToPid`), `ScreenCaptureKit`, `ApplicationServices` (`AXUIElement*`), negative-X offscreen display parking | `50 KiB` arm64 Mach-O (zero C/Swift/ObjC; dynamically links Apple system frameworks via `dlopen`/`dlsym`) | **EXERCISED on Apple Silicon macOS** (`OMEGA_SEATS_MAC_CHECK_PASS`). **Honest WindowServer limit:** macOS WindowServer has **one global HID pointer & focus owner** — global `CGEventPost` still warps focus! Zero-mouse-theft native automation uses offscreen display parking + `ScreenCaptureKit` + `AXUIElement`/`CGEventPostToPid`; use `Virtualization.framework` for stubborn focus-hogging apps ([details](docs/MACOS-BOUNDARIES.md)). |
 | **Tier 3** | **Native Aienux OS** | Capability-gated `SLAB` framebuffer (`W^X` `RW_NX`, 64-bit generation rotation, dirty rects) + lock-free SPSC private input ring + zero-pixel Semantic UI Tree (`aienux/*.om`) | Pure seeded OM-2 kernel-model units (zero socket/pixel serialization) | **SPECIFIED + HOST-EXERCISED** (`gate-core` passes all SLAB/Ring/UITree positive & negative controls); bare-metal Aienux kernel integration is `NOT_RUN` pending FR-8 bare-metal kernel primitives in `omega-mv`. |
 
@@ -125,13 +125,17 @@ All builds and full integration tests run offloaded on DGX Spark (`make spark-te
 
 ```sh
 make spark-test   # Pinned omc check + wrong-omc exit-69 negative control + static ELF check +
-                  # gate-core (9/9) + x86_64 cross-compile + dual Wayland seats + upstream
+                  # gate-core (13/13) + x86_64 cross-compile + qemu-x86_64 gate-core +
+                  # 2-pass bit-exact reproducibility + dual Wayland seats + upstream
                   # libwayland-client.so.0 roundtrip + malformed-packet wl_display.error +
-                  # 32-seat HTTP 503 saturation/reclaim + dual X11/Xvfb + xeyes + QueryPointer +
-                  # live pure-Omega PNG verified by independent Python zlib/CRC-32 oracle
+                  # full 8-tool MCP JSON-RPC suite + 13 security/concurrency/Wayland/CLI
+                  # hardening regressions + 32-seat HTTP 503 saturation/reclaim + dual
+                  # X11/Xvfb + live xev keysym receipt + xeyes + QueryPointer + live PNGs +
+                  # install.sh Linux scratch-prefix verification
 
-make mac-test     # Cross-compiles macos/omega-seats-mac.om on Spark via @ng a64 macho,
-                  # ad-hoc signs arm64 Mach-O, verifies CoreGraphics/CGVirtualDisplay/SCK/AX/guardrails
+make mac-test     # Cross-compiles macos/omega-seats-mac.om on Spark via @ng a64 macho (PIN-checked),
+                  # verifies SHA-256 + ad-hoc signs arm64 Mach-O, verifies CoreGraphics/CGVirtualDisplay/
+                  # SCK/AX self-ref/guardrails (positive + CHECK=0 negative) + install.sh macOS flow
 ```
 
 Full verbatim receipts and SHA-256 digests are recorded under [`evidence/`](evidence/README.md).

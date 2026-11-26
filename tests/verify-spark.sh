@@ -12,7 +12,7 @@ cleanup() {
   if [ -n "$WL0_PID" ]; then kill "$WL0_PID" 2>/dev/null || true; fi
   if [ -n "$WL1_PID" ]; then kill "$WL1_PID" 2>/dev/null || true; fi
   if [ -n "$DAEMON_PID" ]; then kill "$DAEMON_PID" 2>/dev/null || true; fi
-  rm -rf "$RTDIR" /tmp/omega-seats-gate-test.png /tmp/wl0.out /tmp/wl1.out /tmp/s0.png /tmp/s1.png /tmp/x0.png /tmp/x1.png /tmp/omega-seatsd-test.log /tmp/fake-omc-$$
+  rm -rf "$RTDIR" /tmp/omega-seats-gate-test.png /tmp/wl0.out /tmp/wl1.out /tmp/s0.png /tmp/s1.png /tmp/x0.png /tmp/x1.png /tmp/omega-seatsd-test.log /tmp/fake-omc-$$ /tmp/omega-seats-inst-$$ /tmp/omega-xev-verify.log
 }
 trap cleanup EXIT
 
@@ -39,14 +39,34 @@ for b in bin/omega-seatsd bin/omega-seats bin/gate-core bin/wayland-client; do
   echo "PASS static_elf_zero_deps $b ($(wc -c < "$b") bytes, sha256=$(sha256sum "$b" | awk '{print $1}'))"
 done
 
-echo "=== 4. Run Pure-Omega Unit + Protocol + Tier-3 Aienux Gate ==="
+echo "=== 4. Run Pure-Omega Unit + Protocol + Tier-3 Aienux Gate (13/13) ==="
 ./bin/gate-core
 python3 tests/verify_libwayland.py png /tmp/omega-seats-gate-test.png 8 8
 
-echo "=== 5. Cross-Compile Verification (Linux x86_64 Static ELF via target x86linux) ==="
+echo "=== 5. Cross-Compile Verification (Linux x86_64 Static ELF + QEMU User-Mode Gate) ==="
 OMC="$OMC" ARCH_TARGET=x86linux OUT_DIR=build/x86_64 sh src/build.sh
 file build/x86_64/omega-seatsd build/x86_64/omega-seats | grep -q "ELF 64-bit LSB executable, x86-64"
 echo "PASS cross_compile_x86_64_static_elf"
+if command -v qemu-x86_64 >/dev/null 2>&1; then
+  qemu-x86_64 build/x86_64/gate-core
+  echo "PASS qemu_x86_64_emulated_gate_core (emulated, not native x86 hardware)"
+fi
+
+echo "=== 5b. Deterministic 2-Pass Reproducibility + Startup Arg Guardrails ==="
+OMC="$OMC" OUT_DIR=build/repro1 sh src/build.sh >/dev/null
+OMC="$OMC" OUT_DIR=build/repro2 sh src/build.sh >/dev/null
+cmp build/repro1/omega-seatsd build/repro2/omega-seatsd
+cmp build/repro1/omega-seats build/repro2/omega-seats
+echo "PASS deterministic_2pass_reproducibility (bit-exact)"
+if ./bin/omega-seatsd --port 70000 >/dev/null 2>&1; then
+  echo "FAIL: --port 70000 was not refused!" >&2
+  exit 1
+fi
+if ./bin/omega-seatsd --runtime-dir "/tmp/$(printf 'a%.0s' $(seq 1 115))" >/dev/null 2>&1; then
+  echo "FAIL: 120-byte --runtime-dir was not refused!" >&2
+  exit 1
+fi
+echo "PASS startup_arg_guardrails (invalid port and >90B runtime-dir refused)"
 
 echo "=== 6. Live Multi-Seat Daemon Verification (Tier 1: Wayland + X11 + MCP + Negative Controls) ==="
 mkdir -p "$RTDIR"
@@ -142,21 +162,9 @@ echo "--- 6f. Live Pure-Omega PNG Screenshots from Both Wayland Seats + Independ
 python3 tests/verify_libwayland.py png /tmp/s0.png 320 200 24 220,40,60
 python3 tests/verify_libwayland.py png /tmp/s1.png 320 200 24 40,210,120
 
-echo "--- 6g. MCP JSON-RPC 2.0 Tool Endpoint (initialize, tools/list, tools/call + auth denial) ---"
-MCP_INIT="$(printf 'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 42\r\nConnection: close\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize"}' | nc -q 1 127.0.0.1 "$PORT" 2>/dev/null || python3 -c "import urllib.request; print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:$PORT/mcp', data=b'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}')).read().decode())")"
-printf '%s' "$MCP_INIT" | grep -q 'omega-seatsd'
-MCP_TOOLS="$(python3 -c "import urllib.request; print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:$PORT/mcp', data=b'{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}')).read().decode())")"
-printf '%s' "$MCP_TOOLS" | grep -q 'seat_move'
-MCP_CALL="$(python3 -c "import urllib.request; print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:$PORT/mcp', data=b'{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"seat_move\",\"arguments\":{\"seat_id\":$S0_ID,\"x\":77,\"y\":88,\"token\":\"$S0_TOK\"}}}')).read().decode())")"
-printf '%s' "$MCP_CALL" | grep -q '77,88'
-python3 -c "import urllib.request, urllib.error, sys
-try:
-  urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:$PORT/mcp', data=b'{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"seat_move\",\"arguments\":{\"seat_id\":$S1_ID,\"x\":1,\"y\":2,\"token\":\"$S0_TOK\"}}}'))
-  sys.exit(1)
-except urllib.error.HTTPError as e:
-  sys.exit(0 if e.code == 403 else 1)
-"
-echo "PASS mcp_jsonrpc_tools_and_auth_denial_verified"
+echo "--- 6g. Full MCP 8-Tool Suite + Security + Concurrency + Wayland/CLI Hardening ---"
+python3 tests/verify_libwayland.py hardening "$PORT" "$RTDIR" ./bin/omega-seats
+echo "PASS mcp_8tools_and_hardening_regression_suite"
 
 ./bin/omega-seats --port "$PORT" destroy "$S0_ID" "$S0_TOK" >/dev/null
 ./bin/omega-seats --port "$PORT" destroy "$S1_ID" "$S1_TOK" >/dev/null
@@ -183,6 +191,28 @@ if [ -x /usr/bin/Xvfb ]; then
     ./bin/omega-seats --port "$PORT" launch "$X0_ID" "xeyes -geometry 200x160+40+20" "$X0_TOK" >/dev/null
     ./bin/omega-seats --port "$PORT" launch "$X1_ID" "xeyes -geometry 200x160+40+20" "$X1_TOK" >/dev/null
     sleep 0.3
+  fi
+
+  # Verify X11 pointer bounds clamping + real X11 xev shifted typing & /key shift receipt!
+  XCLAMP="$(./bin/omega-seats --port "$PORT" move "$X0_ID" 9999 9999 "$X0_TOK")"
+  printf '%s' "$XCLAMP" | grep -q '"pointer":{"x":319,"y":199'
+  echo "PASS x11_pointer_bounds_clamp (9999,9999 -> 319,199)"
+
+  if [ -x /usr/bin/xev ]; then
+    rm -f /tmp/omega-xev-verify.log
+    ./bin/omega-seats --port "$PORT" launch "$X0_ID" "xev -geometry 320x200+0+0 > /tmp/omega-xev-verify.log 2>&1" "$X0_TOK" >/dev/null
+    sleep 0.4
+    ./bin/omega-seats --port "$PORT" move "$X0_ID" 100 100 "$X0_TOK" >/dev/null
+    ./bin/omega-seats --port "$PORT" click "$X0_ID" 1 "$X0_TOK" >/dev/null
+    ./bin/omega-seats --port "$PORT" type "$X0_ID" "Hi!" "$X0_TOK" >/dev/null
+    ./bin/omega-seats --port "$PORT" key "$X0_ID" 38 1 "$X0_TOK" >/dev/null
+    sleep 0.3
+    grep -q 'keysym 0x48, H' /tmp/omega-xev-verify.log
+    grep -q 'keysym 0x69, i' /tmp/omega-xev-verify.log
+    grep -q 'keysym 0x21, exclam' /tmp/omega-xev-verify.log
+    grep -q 'keysym 0x41, A' /tmp/omega-xev-verify.log
+    rm -f /tmp/omega-xev-verify.log
+    echo "PASS x11_live_xev_keysym_receipt (H, i, !, shifted /key -> A)"
   fi
 
   # Move virtual mice to completely different coordinates on Seat 0 vs Seat 1 via pure-Omega XTEST!
@@ -213,5 +243,10 @@ if [ -x /usr/bin/Xvfb ]; then
 else
   echo "NOT_RUN: /usr/bin/Xvfb not installed on host"
 fi
+
+echo "=== 7. Installer Smoke Test (--from-source & --verify-only in scratch prefix) ==="
+sh install.sh --from-source "$OMC" --prefix /tmp/omega-seats-inst-$$ >/dev/null
+sh install.sh --verify-only /tmp/omega-seats-inst-$$
+echo "PASS installer_linux_scratch_prefix"
 
 echo "=== ALL SPARK VERIFICATION GATES PASSED ==="

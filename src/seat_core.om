@@ -1,5 +1,31 @@
 note omega-seats src/seat_core.om: seat table, CSPRNG lease tokens, human-seat guardrail, framebuffer
 
+fn seats_init_home to void
+ev = new uchar 256 0
+put g_home_len 0 ulong 0
+ec = envcnt
+i = ulong 0
+while lt i ulong ec bound 512
+el = envread i ev ulong 0 ulong 256
+if gt el long 5
+if slice_starts ev ulong 0 ulong el t_env_home_pfx
+n = ulong el
+if gt n ulong 240
+n = ulong 240
+end
+j = ulong 0
+while lt j n bound 240
+put g_home_env j get ev j
+j = add j ulong 1
+end
+put g_home_len 0 n
+ret
+end
+end
+i = add i ulong 1
+end
+end
+
 fn seats_init to void
 put g_port 0 ulong 18610
 put g_ctrl_fd 0 int -1
@@ -13,16 +39,24 @@ while lt i len t_def_rt bound 256
 put g_rt_dir i get t_def_rt i
 i = add i ulong 1
 end
+seats_init_home
 for s ulong 32
 put s_state s SEAT_FREE
 put s_wl_lfd s int -1
 put s_fb_fd s int -1
 put s_x_fd s int -1
 put s_x_pid s int 0
+put s_x_shift_kc s ulong 0
 end
 for c ulong 32
 put wc_active c ulong 0
 put wc_fd c int -1
+end
+for h ulong 16
+put hc_active h ulong 0
+put hc_fd h int -1
+put hc_len h ulong 0
+put hc_start_ns h ulong 0
 end
 for p ulong 64
 put proc_active p ulong 0
@@ -30,19 +64,19 @@ put proc_pid p int 0
 end
 end
 
-note Set runtime directory (creates directory mode 0700 if absent)
-fn seats_set_rtdir dir view uchar * dlen ulong to void
-n = dlen
-if gt n ulong 200
-n = ulong 200
+note Set runtime directory (enforces length <= MAX_RT_DIR_LEN so unix sockets & fb paths never overflow)
+fn seats_set_rtdir dir view uchar * dlen ulong to bool
+if or eq dlen ulong 0 gt dlen MAX_RT_DIR_LEN
+ret false
 end
 i = ulong 0
-while lt i n bound 200
+while lt i dlen bound 96
 put g_rt_dir i get dir i
 i = add i ulong 1
 end
-put g_rt_dir_len 0 n
-mk = makedir g_rt_dir ulong 0 n int 448
+put g_rt_dir_len 0 dlen
+mk = makedir g_rt_dir ulong 0 dlen int 448
+ret true
 end
 
 note Human-seat guardrail: refuse targeting human primary displays (:0..:9, wayland-0, wayland-1)
@@ -54,12 +88,32 @@ end
 ret true
 end
 
+fn is_safe_name_char c uchar to bool
+if and ge c uchar 97 le c uchar 122
+ret true
+end
+if and ge c uchar 65 le c uchar 90
+ret true
+end
+if and ge c uchar 48 le c uchar 57
+ret true
+end
+if or eq c uchar 45 or eq c uchar 95 eq c uchar 46
+ret true
+end
+ret false
+end
+
 fn guard_name_safe name view uchar * nlen ulong to bool
 if eq nlen ulong 0
 put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
 ret false
 end
 if gt nlen ulong 48
+put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
+ret false
+end
+if eq get name 0 uchar 46
 put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
 ret false
 end
@@ -71,26 +125,19 @@ if slice_eq name ulong 0 nlen t_wayland_1
 put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
 ret false
 end
-note Disallow path traversal or control bytes in seat name
+note Allow strictly [A-Za-z0-9._-] with no leading dot and no ".." (blocks JSON injection, path traversal, :0)
 i = ulong 0
 while lt i nlen bound 48
 c = get name i
-if or lt c uchar 33 gt c uchar 126
-put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
-ret false
-end
-if or eq c uchar 47 eq c uchar 92
+if not is_safe_name_char c
 put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
 ret false
 end
 if eq c uchar 46
-if gt add i ulong 1 nlen
-else
 if lt add i ulong 1 nlen
 if eq get name add i ulong 1 uchar 46
 put g_guard_blocks 0 add get g_guard_blocks 0 ulong 1
 ret false
-end
 end
 end
 end
@@ -191,6 +238,9 @@ y = ulong 0
 while lt y ulong 6 bound 6
 if lt y h
 pw = pwrite fd tmp_fb_scan ulong 0 row_bytes long mul y row_bytes
+if ne pw long row_bytes
+ret false
+end
 end
 y = add y ulong 1
 end
@@ -215,6 +265,9 @@ tp_str t_agent_pfx
 tp_u64 slot
 tp_str t_fb_sfx
 plen = get tmp_path_len 0
+if gt plen ulong 126
+ret false
+end
 pbase = mul slot SEAT_PATH_STRIDE
 i = ulong 0
 while lt i plen bound 128

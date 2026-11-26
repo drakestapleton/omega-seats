@@ -2,9 +2,10 @@
 # omega-seats zero-telemetry installer (Linux aarch64/x86_64 + macOS arm64)
 # Usage:
 #   sh install.sh --from-source [OMC_PATH] [--prefix ~/.local]
-#   sh install.sh --verify-only [PREFIX]
+#   sh install.sh --verify-only [--prefix ~/.local]
 set -eu
 
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PREFIX="${HOME}/.local"
 MODE=""
 OMC_PATH="${OMC:-$HOME/canon/omega-mv/seed/out/omc}"
@@ -22,9 +23,17 @@ while [ "$#" -gt 0 ]; do
     --verify-only)
       MODE="verify"
       shift
+      if [ "$#" -gt 0 ] && [ "${1#--}" = "$1" ]; then
+        PREFIX="$1"
+        shift
+      fi
       ;;
     --prefix)
       shift
+      if [ "$#" -eq 0 ]; then
+        echo "Missing argument to --prefix" >&2
+        exit 2
+      fi
       PREFIX="$1"
       shift
       ;;
@@ -34,12 +43,12 @@ omega-seats installer (100% pure seeded Omega, zero telemetry)
 
 Usage:
   sh install.sh --from-source [PATH_TO_OMC] [--prefix ~/.local]
-  sh install.sh --verify-only [--prefix ~/.local]
+  sh install.sh --verify-only [--prefix ~/.local | PREFIX]
 
 Notes:
   - Compiles directly from pure .om sources using the SHA-256-pinned omc in PIN.
-  - On macOS Apple Silicon, cross-compiles via Spark @ng a64 macho (`make mac-build`),
-    clears com.apple.quarantine if present, and ad-hoc signs with `codesign --force --sign -`.
+  - On macOS Apple Silicon, verifies SHA-256 of the Spark-built Mach-O before
+    clearing com.apple.quarantine and ad-hoc signing (`codesign --force --sign -`).
   - Never phones home, never installs telemetry, and never touches /dev/uinput or UEFI.
 EOF
       exit 0
@@ -85,6 +94,7 @@ if [ "$MODE" = "verify" ]; then
   exit 0
 fi
 
+cd "$SCRIPT_DIR"
 mkdir -p "$PREFIX/bin"
 
 if [ "$OS" = "Linux" ]; then
@@ -106,6 +116,14 @@ elif [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
   if [ ! -x bin/omega-seats-mac ]; then
     echo "[omega-seats] bin/omega-seats-mac missing; run 'make mac-build' (offloaded to Spark @ng a64 macho) first." >&2
     exit 1
+  fi
+  if [ -f bin/omega-seats-mac.signed.sha256 ]; then
+    EXP_SHA="$(cat bin/omega-seats-mac.signed.sha256)"
+    GOT_SHA="$(shasum -a 256 bin/omega-seats-mac | awk '{print $1}')"
+    if [ "$GOT_SHA" != "$EXP_SHA" ]; then
+      echo "FAIL: bin/omega-seats-mac sha256 mismatch: got=$GOT_SHA expected=$EXP_SHA" >&2
+      exit 1
+    fi
   fi
   install -m 0755 bin/omega-seats-mac "$PREFIX/bin/omega-seats-mac.tmp"
   mv -f "$PREFIX/bin/omega-seats-mac.tmp" "$PREFIX/bin/omega-seats-mac"

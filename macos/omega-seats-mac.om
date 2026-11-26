@@ -32,6 +32,9 @@ text f_ax_trust "AXIsProcessTrusted"
 text f_ax_app "AXUIElementCreateApplication"
 text f_ax_act "AXUIElementPerformAction"
 text f_arc4 "arc4random_buf"
+text f_strcmp "strcmp"
+text f_getpid "getpid"
+text f_cfrel "CFRelease"
 
 text c_vd "CGVirtualDisplay"
 text c_vdd "CGVirtualDisplayDescriptor"
@@ -47,11 +50,16 @@ text m_utf "stringWithUTF8String:"
 text m_setnm "setName:"
 text m_setmw "setMaxPixelsWide:"
 text m_setmh "setMaxPixelsHigh:"
+text m_setvid "setVendorID:"
+text m_setpid "setProductID:"
+text m_setsn "setSerialNum:"
 text m_initd "initWithDescriptor:"
 text m_disp_id "displayID"
 
 text s_env_chk "OMEGA_SEATS_MAC_CHECK"
 text s_env_mode "OMEGA_SEATS_MAC_MODE"
+text s_val_1 "1"
+text s_val_drawer "drawer"
 text s_drawer_name "OmegaSeat-Drawer-0"
 text s_hdr "OMEGA-SEATS MACOS ARM64 MACH-O (PURE OMEGA)\n"
 text s_l_fw "  frameworks_loaded: CoreGraphics+ApplicationServices+ScreenCaptureKit+AppKit+Foundation\n"
@@ -65,6 +73,7 @@ text s_l_scp "  screen_capture_preflight: "
 text s_l_drw "  offscreen_drawer_origin_slot0: x=-"
 text s_l_drw2 " y=0 (isolated from physical main display)\n"
 text s_l_grd "  guardrails_cross_seat_and_main_display: PASS\n"
+text s_l_axself "  ax_self_app_ref: "
 text s_l_note "  windowserver_boundary: single HID pointer seat on macOS; use AXUIElement/CGEventPostToPid for zero-mouse-theft\n"
 text s_ok "AVAILABLE\n"
 text s_no "UNAVAILABLE\n"
@@ -204,7 +213,10 @@ put mc_fn 7 sym f_ax_trust
 put mc_fn 8 sym f_ax_app
 put mc_fn 9 sym f_ax_act
 put mc_fn 10 sym f_arc4
-for i ulong 11
+put mc_fn 11 sym f_strcmp
+put mc_fn 12 sym f_getpid
+put mc_fn 13 sym f_cfrel
+for i ulong 14
 if eq get mc_fn i ulong 0
 ret false
 end
@@ -271,14 +283,38 @@ end
 ret true
 end
 
-fn mac_get_env s view uchar * to bool
-set_nm s
+note Exact string equality check on environment variable (OMEGA_SEATS_MAC_MODE=0 will NOT match "drawer"!)
+fn mac_env_eq name view uchar * want view uchar * to bool
+set_nm name
 p64 ulong 0 ulong libptr mc_nm 0 256
 ev = ulong libcall get mc_fn 3 mc_rg 0 128
-ret ne ev ulong 0
+if eq ev ulong 0
+ret false
+end
+set_nm want
+p64 ulong 0 ev
+p64 ulong 8 ulong libptr mc_nm 0 256
+cmp = ulong libcall get mc_fn 11 mc_rg 0 128
+ret eq and cmp ulong 0xffffffff ulong 0
 end
 
-note Optional live CGVirtualDisplay creation attempt when OMEGA_SEATS_MAC_MODE is set
+note Read-only AXUIElementCreateApplication(getpid()) + CFRelease self-probe (zero UI mutation, zero prompt)
+fn mac_probe_ax_self to bool
+pid = and ulong libcall get mc_fn 12 mc_rg 0 128 ulong 0xffffffff
+if eq pid ulong 0
+ret false
+end
+p64 ulong 0 pid
+axref = ulong libcall get mc_fn 8 mc_rg 0 128
+if eq axref ulong 0
+ret false
+end
+p64 ulong 0 axref
+xrel = libcall get mc_fn 13 mc_rg 0 128
+ret true
+end
+
+note Optional live CGVirtualDisplay creation attempt ONLY when OMEGA_SEATS_MAC_MODE=drawer
 fn mac_try_drawer to ulong
 if or eq get mc_cls 0 ulong 0 eq get mc_cls 1 ulong 0
 ret ulong 0
@@ -292,6 +328,9 @@ ns = umsg1 get mc_cls 5 usl m_utf ulong libptr mc_nm 0 256
 x1 = umsg1 desc usl m_setnm ns
 x2 = umsg1 desc usl m_setmw ulong 1280
 x3 = umsg1 desc usl m_setmh ulong 720
+x4 = umsg1 desc usl m_setvid ulong 0x1e6d
+x5 = umsg1 desc usl m_setpid ulong 0x0001
+x6 = umsg1 desc usl m_setsn ulong 0x0001
 vd = umsg1 umsg0 get mc_cls 0 usl m_alloc usl m_initd desc
 if eq vd ulong 0
 ret ulong 0
@@ -333,9 +372,9 @@ cg_err = libcall get mc_fn 4 mc_rg 0 128
 dcnt = read_mc_dcnt
 main_id = read_mc_u32_disps ulong 0
 
-note Live permission probes (read-only, zero UI prompt)
-ax_ok = libcall get mc_fn 7 mc_rg 0 128
-sc_ok = libcall get mc_fn 6 mc_rg 0 128
+note Live permission probes (read-only, zero UI prompt; Boolean returns in low byte of w0)
+ax_ok = and ulong libcall get mc_fn 7 mc_rg 0 128 ulong 255
+sc_ok = and ulong libcall get mc_fn 6 mc_rg 0 128 ulong 255
 
 if not mac_check_guardrails main_id
 w1 = write int 2 s_fail ulong 0 len s_fail
@@ -369,13 +408,13 @@ mb_str s_l_disp
 mb_u64 dcnt
 mb_str s_nl
 mb_str s_l_axp
-if ne ax_ok long 0
+if ne ax_ok ulong 0
 mb_str s_yes
 else
 mb_str s_nval
 end
 mb_str s_l_scp
-if ne sc_ok long 0
+if ne sc_ok ulong 0
 mb_str s_yes
 else
 mb_str s_nval
@@ -384,10 +423,16 @@ mb_str s_l_drw
 mb_u64 dx0
 mb_str s_l_drw2
 mb_str s_l_grd
+mb_str s_l_axself
+if mac_probe_ax_self
+mb_str s_ok
+else
+mb_str s_no
+end
 mb_str s_l_note
 mb_flush int 1
 
-if mac_get_env s_env_mode
+if mac_env_eq s_env_mode s_val_drawer
 did = mac_try_drawer
 mb_reset
 mb_str s_vd_id
@@ -396,7 +441,7 @@ mb_str s_nl
 mb_flush int 1
 end
 
-if mac_get_env s_env_chk
+if mac_env_eq s_env_chk s_val_1
 w2 = write int 1 s_pass ulong 0 len s_pass
 end
 ret int 0

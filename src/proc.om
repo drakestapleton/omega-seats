@@ -169,6 +169,7 @@ ret ulong 0
 end
 
 fn child_exec_detached to void
+ss = setsid
 dn = fopen t_dev_null ulong 0 len t_dev_null int 2 int 0
 if ge dn long 0
 d0 = dupfd int dn int 0 int 0
@@ -227,6 +228,7 @@ end
 x11_build_xvfb_argv slot disp w h
 pid = fork
 if lt pid long 0
+x11_seat_close slot
 ret false
 end
 if eq pid long 0
@@ -242,9 +244,7 @@ ret true
 end
 tries = add tries ulong 1
 end
-kp = killpid int pid int 9
-wp = waitpid int pid tmp_wst ulong 0 ulong 4 int 0
-put s_x_pid slot int 0
+x11_seat_close slot
 ret false
 end
 
@@ -311,13 +311,14 @@ k = add k ulong 1
 end
 end
 
-note Terminate all host apps launched inside seat `slot`
+note Terminate all host apps (and their entire process groups) launched inside seat `slot`
 fn proc_kill_seat slot ulong to void
 for i ulong 64
 if ne get proc_active i ulong 0
 if eq get proc_seat i slot
 p = get proc_pid i
 if gt p int 0
+kg1 = killpid sub int 0 p int 15
 k1 = killpid p int 15
 end
 end
@@ -331,8 +332,11 @@ p2 = get proc_pid j
 if gt p2 int 0
 w = waitpid p2 tmp_wst ulong 0 ulong 4 int 1
 if le w long 0
+kg2 = killpid sub int 0 p2 int 9
 k2 = killpid p2 int 9
 w2 = waitpid p2 tmp_wst ulong 0 ulong 4 int 0
+else
+kg3 = killpid sub int 0 p2 int 9
 end
 end
 put proc_active j ulong 0
@@ -342,12 +346,28 @@ end
 end
 end
 
+fn ex_envp_add_home to void
+hlen = get g_home_len 0
+if eq hlen ulong 0
+ex_envp_add t_home_fallback
+ret
+end
+tp_reset
+i = ulong 0
+while lt i hlen bound 240
+tp_byte get g_home_env i
+i = add i ulong 1
+end
+ex_envp_add_tp
+end
+
 note Launch a host command (already in tmp_cmd[0..tmp_cmd_len)) inside seat `slot`
 note Sets WAYLAND_DISPLAY + XDG_RUNTIME_DIR (for Wayland seats) or DISPLAY + XAUTHORITY (for X11 seats)
 fn seat_launch_cmd slot ulong to long
 if eq get tmp_cmd_len 0 ulong 0
 ret long -1
 end
+proc_reap_all
 ex_argv_reset
 ex_argv_add t_sh_bin
 ex_argv_add t_sh_c
@@ -355,7 +375,7 @@ ex_argv_add_cmd
 
 ex_envp_reset
 ex_envp_add t_env_path
-ex_envp_add t_home_fallback
+ex_envp_add_home
 
 tp_reset
 tp_str t_env_seat_pfx

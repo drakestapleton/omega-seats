@@ -8,9 +8,12 @@ const SEAT_PATH_STRIDE ulong 128
 const SEAT_TITLE_STRIDE ulong 128
 const SEAT_XAUTH_STRIDE ulong 128
 const SEAT_COOKIE_STRIDE ulong 16
+const MAX_RT_DIR_LEN ulong 90
 const MAX_WL_CLIENTS ulong 32
 const MAX_WL_OBJS ulong 64
 const WL_OBJ_STRIDE ulong 64
+const MAX_HTTP_CONNS ulong 16
+const HTTP_CONN_STRIDE ulong 8192
 const MAX_SEAT_PROCS ulong 64
 const MIN_SAFE_XDISP ulong 90
 const BACKEND_WAYLAND ulong 1
@@ -80,6 +83,14 @@ global s_x_cookies uchar 512
 note Per-seat ASCII -> (keycode, shift) lookup table: 32 seats * 256 bytes = 8192
 global s_x_kmap_kc uchar 8192
 global s_x_kmap_sh uchar 8192
+global s_x_shift_kc ulong 32
+
+note Non-blocking HTTP/1.1 connection pool (eliminates single-client slowloris blocking)
+global hc_active ulong 16
+global hc_fd int 16
+global hc_len ulong 16
+global hc_start_ns ulong 16
+global hc_buf uchar 131072
 
 note Connected Wayland client table (indexed 0 .. MAX_WL_CLIENTS-1)
 global wc_active ulong 32
@@ -114,6 +125,8 @@ global g_auth_denials ulong 1
 global g_guard_blocks ulong 1
 global g_rt_dir_len ulong 1
 global g_rt_dir uchar 256
+global g_home_len ulong 1
+global g_home_env uchar 256
 global g_poll_buf uchar 1024
 global g_poll_kind ulong 128
 global g_poll_slot ulong 128
@@ -124,6 +137,8 @@ global req_buf uchar 65536
 global req_len ulong 1
 global resp_buf uchar 262144
 global resp_len ulong 1
+global mcp_text_buf uchar 131072
+global mcp_text_len ulong 1
 global tmp_path uchar 256
 global tmp_path_len ulong 1
 global tmp_sa uchar 112

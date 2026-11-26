@@ -1,9 +1,10 @@
 note omega-seats src/daemon_main.om: omega-seatsd event-loop daemon entrypoint
-note Multiplexes 127.0.0.1 HTTP/MCP control plane + all active Wayland seat sockets & clients via pollfds.
+note Multiplexes 127.0.0.1 non-blocking HTTP/MCP control plane + all active Wayland seat sockets & clients via pollfds.
 
 text t_d_banner "omega-seatsd listening on 127.0.0.1:"
 text t_d_rt " runtime_dir="
 text t_d_err_bind "omega-seatsd: failed to bind 127.0.0.1 control socket\n"
+text t_d_err_arg "omega-seatsd: invalid --port (1..65535) or --runtime-dir (1..90 bytes)\n"
 text t_f_port "--port"
 text t_f_rt "--runtime-dir"
 
@@ -27,7 +28,7 @@ put g_poll_slot cnt slot
 put g_poll_cnt 0 add cnt ulong 1
 end
 
-fn parse_daemon_args to void
+fn parse_daemon_args to bool
 a1 = new uchar 256 0
 a2 = new uchar 256 0
 ac = argcnt
@@ -36,30 +37,38 @@ while lt i ulong ac bound 32
 l1 = argread i a1 ulong 0 ulong 256
 if gt l1 long 0
 if slice_eq a1 ulong 0 ulong l1 t_f_port
-if lt add i ulong 1 ulong ac
+if ge add i ulong 1 ulong ac
+ret false
+end
 l2 = argread add i ulong 1 a2 ulong 0 ulong 256
-if gt l2 long 0
+if le l2 long 0
+ret false
+end
 pv = parse_u64_slice a2 ulong 0 ulong l2
-if gt pv ulong 0
+if or eq pv ulong 0 gt pv ulong 65535
+ret false
+end
 put g_port 0 pv
-end
-end
 i = add i ulong 1
-end
 else
 if slice_eq a1 ulong 0 ulong l1 t_f_rt
-if lt add i ulong 1 ulong ac
+if ge add i ulong 1 ulong ac
+ret false
+end
 l3 = argread add i ulong 1 a2 ulong 0 ulong 256
-if gt l3 long 0
-seats_set_rtdir a2 ulong l3
+if le l3 long 0
+ret false
+end
+if not seats_set_rtdir a2 ulong l3
+ret false
+end
+i = add i ulong 1
+end
 end
 end
 i = add i ulong 1
 end
-end
-end
-i = add i ulong 1
-end
+ret true
 end
 
 fn poll_step ctrl_fd int to void
@@ -83,9 +92,18 @@ poll_add cfd ulong 3 c
 end
 end
 end
+for h ulong 16
+if ne get hc_active h ulong 0
+hfd = get hc_fd h
+if ge hfd int 0
+poll_add hfd ulong 4 h
+end
+end
+end
 n = get g_poll_cnt 0
 pr = pollfds g_poll_buf ulong 0 mul n ulong 8 long 50000000
 if le pr long 0
+hc_sweep
 ret
 end
 i = ulong 0
@@ -96,30 +114,34 @@ if ne rev ulong 0
 kind = get g_poll_kind i
 slot = get g_poll_slot i
 if eq kind ulong 1
-acfd = accept ctrl_fd int 524288
-if ge acfd long 0
-http_handle_client int acfd
-cl = fclose int acfd
-end
+hc_accept ctrl_fd
 else
 if eq kind ulong 2
 wl_seat_accept slot
 else
 if eq kind ulong 3
 wl_client_read slot
+else
+if eq kind ulong 4
+hc_read slot
+end
 end
 end
 end
 end
 i = add i ulong 1
 end
+hc_sweep
 end
 
 fn main to int
 one = new uchar 4 0
 sa = new uchar 16 0
 seats_init
-parse_daemon_args
+if not parse_daemon_args
+wa = write int 2 t_d_err_arg ulong 0 len t_d_err_arg
+ret int 2
+end
 note Ensure runtime directory exists (mode 0700)
 mk = makedir g_rt_dir ulong 0 get g_rt_dir_len 0 int 448
 
@@ -164,7 +186,7 @@ end
 rb_str t_nl
 w3 = write int 1 resp_buf ulong 0 get resp_len 0
 
-while true bound 900000000
+while true bound 9223372036854775807
 proc_reap_all
 poll_step int lfd
 end

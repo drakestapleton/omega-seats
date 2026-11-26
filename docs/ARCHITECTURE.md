@@ -7,15 +7,15 @@
 ## Tier 1: Linux / DGX Spark Headless Multi-Seat Daemon (`src/`)
 
 Compiled by `omega-mv/seed/out/omc` into two static zero-dependency ELF binaries:
-- `omega-seatsd` (`122 KiB` AArch64 / `746 KiB` x86-64 static ELF) — single-threaded `pollfds` event-loop daemon multiplexing the loopback control plane (`127.0.0.1`) and all active per-seat Wayland listeners & clients.
-- `omega-seats` (`36 KiB` AArch64 / `184 KiB` x86-64 static ELF) — standalone zero-dep CLI client speaking HTTP/1.1 directly to `omega-seatsd`.
+- `omega-seatsd` (`141 KiB` AArch64 / `875 KiB` x86-64 static ELF) — single-threaded non-blocking `pollfds` event-loop daemon multiplexing the loopback control plane (`127.0.0.1`, 16-slot non-blocking HTTP connection pool with 2 s slowloris sweep) and all active per-seat Wayland listeners & non-blocking clients.
+- `omega-seats` (`31 KiB` AArch64 / `189 KiB` x86-64 static ELF) — standalone zero-dep CLI client speaking HTTP/1.1 directly to `omega-seatsd`.
 
 ### Core Security & Isolation Invariants
-1. **Zero root, zero `/dev/uinput`:** `omega-seatsd` never opens `/dev/uinput` or injects events into the global host kernel HID stack. All input isolation is strictly per-seat in user space over authenticated Unix domain sockets (`0600` inside a `0700` runtime dir).
-2. **Human-Seat Guardrails (`src/seat_core.om`):** Refuses display numbers `< 10` (`:0`..`:9`), refuses `"wayland-0"` / `"wayland-1"`, and refuses path-traversal names (`../`, `/`, `\`, control bytes) with HTTP `403`.
-3. **Cryptographic Per-Seat Leases:** Each seat receives a 128-bit CSPRNG hex lease token from Linux `getrandom` (`random` host word) and a monotonic `generation` counter. Every mutating or screenshot call verifies the token in constant time (`seat_verify_token`); cross-seat tokens are refused with HTTP `403` and counted in `auth_denials`.
-4. **Fixed-Slot Admission Control (`HTTP 503`):** The static seat table holds `MAX_SEATS = 32` concurrent seats. When saturated, the 33rd creation request fails cleanly with `HTTP 503 Service Unavailable` rather than overrunning memory or degrading active seats; destroying any seat immediately reclaims its slot.
-5. **SIGPIPE-Immune Transport:** Every socket write uses `sendmsg` (`MSG_NOSIGNAL`), so an abrupt client disconnect returns `-EPIPE` and drops only that client slot without affecting `omega-seatsd` or any other seat.
+1. **Zero root, zero `/dev/uinput`:** `omega-seatsd` never opens `/dev/uinput` or injects events into the global host kernel HID stack. All input isolation is strictly per-seat in user space over authenticated Unix domain sockets (`0600` inside a `0700` runtime dir, validated `<= 90` bytes at startup).
+2. **Human-Seat Guardrails (`src/seat_core.om`):** Refuses display numbers `< 10` (`:0`..`:9`), refuses `"wayland-0"` / `"wayland-1"`, restricts seat names strictly to `[A-Za-z0-9._-]` with no leading dot and no `".."` (blocking path traversal and JSON injection with HTTP `403`), and enforces strict HTTP methods (`405 Method Not Allowed`) and exact paths (`404`).
+3. **Cryptographic Per-Seat Leases:** Each seat receives a 128-bit CSPRNG hex lease token from Linux `getrandom` (`random` host word) and a monotonic `generation` counter. Every mutating or screenshot call verifies the token in constant time (`seat_verify_token`) via RFC 9110 case-insensitive, line-anchored `X-Seat-Token` header or JSON `"token"`; cross-seat tokens are refused with HTTP `403` and counted in `auth_denials`.
+4. **Fixed-Slot Admission Control (`HTTP 503`):** The static seat table holds `MAX_SEATS = 32` concurrent seats. When saturated, the 33rd creation request fails cleanly with `HTTP 503 Service Unavailable` rather than overrunning memory or degrading active seats; destroying any seat immediately kills its entire `setsid` process group and reclaims its slot.
+5. **SIGPIPE-Immune, Non-Blocking Transport:** Every socket write uses `sendmsg` (`MSG_NOSIGNAL`) on `SOCK_NONBLOCK | SOCK_CLOEXEC` client sockets, so an abrupt disconnect, slowloris HTTP client, or wedged Wayland client drops only its own slot without blocking or affecting `omega-seatsd` or any other seat.
 
 ### Backend 1A: Native Pure-Omega Headless Wayland Compositor (`src/wayland_wire.om`, `src/wayland_comp.om`)
 - Each Wayland seat binds its own Unix socket `<runtime_dir>/agent-<seat_id>` (`mode 0600`), exposing `WAYLAND_DISPLAY=agent-<seat_id>` + `XDG_RUNTIME_DIR=<runtime_dir>`.

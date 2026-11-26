@@ -1,19 +1,19 @@
-note omega-seats src/http_mcp.om: loopback HTTP/1.1 REST API + MCP JSON-RPC 2.0 server
+note omega-seats src/http_mcp.om: non-blocking loopback HTTP/1.1 REST API + full MCP JSON-RPC 2.0 server
 
 text t_h200 "HTTP/1.1 200 OK"
 text t_h400 "HTTP/1.1 400 Bad Request"
 text t_h403 "HTTP/1.1 403 Forbidden"
 text t_h404 "HTTP/1.1 404 Not Found"
+text t_h405 "HTTP/1.1 405 Method Not Allowed"
+text t_h413 "HTTP/1.1 413 Payload Too Large"
 text t_h500 "HTTP/1.1 500 Internal Server Error"
 text t_h503 "HTTP/1.1 503 Service Unavailable"
 text t_ct_json "Content-Type: application/json"
 text t_ct_png "Content-Type: image/png"
 text t_clen "Content-Length: "
 text t_conn_cl "Connection: close"
-text t_hdr_tok "X-Seat-Token: "
-text t_hdr_tok_l "x-seat-token: "
-text t_hdr_cl "Content-Length: "
-text t_hdr_cl_l "content-length: "
+text t_hdr_tok "x-seat-token"
+text t_hdr_cl "content-length"
 
 text t_m_get "GET "
 text t_m_post "POST "
@@ -46,12 +46,8 @@ text t_k_cmd "cmd"
 text t_k_seat "seat_id"
 text t_k_method "method"
 text t_k_id "id"
-
-text t_v_x11 "x11"
-text t_v_wayland "wayland"
-text t_v_left "left"
-text t_v_middle "middle"
-text t_v_right "right"
+text t_k_params "params"
+text t_k_args "arguments"
 
 text t_mcp_init "initialize"
 text t_mcp_tlist "tools/list"
@@ -69,6 +65,8 @@ text t_j_ok "{\"ok\":true"
 text t_j_err_auth "{\"ok\":false,\"error\":\"forbidden: invalid or cross-seat token\"}\n"
 text t_j_err_guard "{\"ok\":false,\"error\":\"refused: human-seat guardrail violation\"}\n"
 text t_j_err_notf "{\"ok\":false,\"error\":\"not found\"}\n"
+text t_j_err_m405 "{\"ok\":false,\"error\":\"method not allowed\"}\n"
+text t_j_err_413 "{\"ok\":false,\"error\":\"payload too large\"}\n"
 text t_j_err_bad "{\"ok\":false,\"error\":\"bad request\"}\n"
 text t_j_err_spawn "{\"ok\":false,\"error\":\"failed to initialize seat backend\"}\n"
 text t_j_err_full "{\"ok\":false,\"error\":\"seat table full: admission limit reached (503)\"}\n"
@@ -101,13 +99,26 @@ text t_j_q_wl "\"wayland\""
 text t_j_q_x11 "\"x11\""
 text t_j_pid ",\"pid\":"
 
-text t_mcp_init_res "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{\"name\":\"omega-seatsd\",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}}}}\n"
-text t_mcp_tools_res "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"seat_create\",\"description\":\"Create an isolated virtual display + mouse + keyboard seat (zero VM)\"},{\"name\":\"seat_list\",\"description\":\"List active virtual seats\"},{\"name\":\"seat_move\",\"description\":\"Move virtual pointer inside a leased seat\"},{\"name\":\"seat_click\",\"description\":\"Click virtual mouse inside a leased seat\"},{\"name\":\"seat_type\",\"description\":\"Type text into a leased seat virtual keyboard\"},{\"name\":\"seat_pointer\",\"description\":\"Read live pointer coordinates of a leased seat\"},{\"name\":\"seat_launch\",\"description\":\"Launch a real host app bound to a leased seat\"},{\"name\":\"seat_destroy\",\"description\":\"Destroy a virtual seat and clean up its processes\"}]}}\n"
-text t_mcp_wrap1 "{\"jsonrpc\":\"2.0\",\"id\":"
+text t_mcp_pfx "{\"jsonrpc\":\"2.0\",\"id\":"
+text t_mcp_init_body ",\"result\":{\"protocolVersion\":\"2024-11-05\",\"serverInfo\":{\"name\":\"omega-seatsd\",\"version\":\"0.1.0\"},\"capabilities\":{\"tools\":{}}}}\n"
+text t_mcp_tl_1 ",\"result\":{\"tools\":[{\"name\":\"seat_create\",\"description\":\"Create an isolated virtual display + mouse + keyboard seat (zero VM)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"backend\":{\"type\":\"string\"},\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}}}},{\"name\":\"seat_list\",\"description\":\"List active virtual seats\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"seat_pointer\",\"description\":\"Read live pointer coordinates of a leased seat\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"token\":{\"type\":\"string\"}}}},{\"name\":\"seat_move\",\"description\":\"Move virtual pointer inside a leased seat\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"x\",\"y\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"token\":{\"type\":\"string\"}}}},"
+text t_mcp_tl_2 "{\"name\":\"seat_click\",\"description\":\"Click virtual mouse inside a leased seat\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"button\":{\"type\":\"integer\"},\"token\":{\"type\":\"string\"}}}},{\"name\":\"seat_type\",\"description\":\"Type text into a leased seat virtual keyboard\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"text\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"text\":{\"type\":\"string\"},\"token\":{\"type\":\"string\"}}}},{\"name\":\"seat_launch\",\"description\":\"Launch a real host app bound to a leased seat\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"cmd\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"cmd\":{\"type\":\"string\"},\"token\":{\"type\":\"string\"}}}},{\"name\":\"seat_destroy\",\"description\":\"Destroy a virtual seat and clean up its processes\",\"inputSchema\":{\"type\":\"object\",\"required\":[\"seat_id\",\"token\"],\"properties\":{\"seat_id\":{\"type\":\"integer\"},\"token\":{\"type\":\"string\"}}}}]}}\n"
 text t_mcp_wrap2 ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":"
 text t_mcp_wrap3 "}]}}\n"
-text t_mcp_err1 "{\"jsonrpc\":\"2.0\",\"id\":"
-text t_mcp_err2 ",\"error\":{\"code\":-32601,\"message\":\"unsupported tool or auth denied\"}}\n"
+text t_mcp_err_mid ",\"error\":{\"code\":"
+text t_mcp_err_msg ",\"message\":"
+text t_mcp_err_end "}}\n"
+text t_em_m32601 "-32601"
+text t_em_m32602 "-32602"
+text t_em_m32001 "-32001"
+text t_em_m32002 "-32002"
+text t_em_m32003 "-32003"
+text t_em_unsup "\"unsupported method or tool\""
+text t_em_bad "\"invalid tool arguments\""
+text t_em_auth "\"forbidden: invalid or cross-seat token\""
+text t_em_guard "\"refused: human-seat guardrail violation\""
+text t_em_full "\"seat table full: admission limit reached (503)\""
+text t_em_spawn "\"failed to initialize seat backend or launch process\""
 
 fn tm_reset to void
 put tmp_msg_len 0 ulong 0
@@ -159,6 +170,13 @@ p = get tmp_msg_len 0
 done = ulong 0
 while lt done p bound 8192
 s1 = sendmsg fd tmp_msg done sub p done int 0
+if eq s1 long -11
+wi = waitio fd int 4 long 2000000000
+if le wi long 0
+ret false
+end
+continue
+end
 if le s1 long 0
 ret false
 end
@@ -167,11 +185,18 @@ end
 ret true
 end
 
-note Helper: send resp_buf[0..body_len) to socket fd
+note Helper: send resp_buf[0..body_len) to non-blocking or blocking socket fd
 fn send_resp_slice fd int body_len ulong to void
 done = ulong 0
 while lt done body_len bound 262144
 k = sendmsg fd resp_buf done sub body_len done int 0
+if eq k long -11
+wi = waitio fd int 4 long 2000000000
+if le wi long 0
+ret
+end
+continue
+end
 if le k long 0
 ret
 end
@@ -220,21 +245,57 @@ tm_crlf
 ret tm_send fd
 end
 
+note Append JSON-escaped slice from global s_names/s_titles/g_rt_dir via local copy
+fn rb_json_esc_name s ulong to void
+buf = new uchar 64 0
+nlen = get s_name_len s
+if gt nlen ulong 64
+nlen = ulong 64
+end
+nbase = mul s SEAT_NAME_STRIDE
+i = ulong 0
+while lt i nlen bound 64
+put buf i get s_names add nbase i
+i = add i ulong 1
+end
+rb_json_esc buf ulong 0 nlen
+end
+
+fn rb_json_esc_title s ulong to void
+buf = new uchar 128 0
+tlen = get s_title_len s
+if gt tlen ulong 128
+tlen = ulong 128
+end
+tbase = mul s SEAT_TITLE_STRIDE
+i = ulong 0
+while lt i tlen bound 128
+put buf i get s_titles add tbase i
+i = add i ulong 1
+end
+rb_json_esc buf ulong 0 tlen
+end
+
+fn rb_json_esc_rtdir to void
+buf = new uchar 128 0
+rlen = get g_rt_dir_len 0
+if gt rlen ulong 128
+rlen = ulong 128
+end
+i = ulong 0
+while lt i rlen bound 128
+put buf i get g_rt_dir i
+i = add i ulong 1
+end
+rb_json_esc buf ulong 0 rlen
+end
+
 note Append JSON description of seat `s` into resp_buf (optionally including secret lease token)
 fn rb_seat_json s ulong show_token bool to void
 rb_str t_js1
 rb_u64 s
 rb_str t_js2
-note Name string
-rb_byte uchar 34
-nlen = get s_name_len s
-nbase = mul s SEAT_NAME_STRIDE
-ni = ulong 0
-while lt ni nlen bound 64
-rb_byte get s_names add nbase ni
-ni = add ni ulong 1
-end
-rb_byte uchar 34
+rb_json_esc_name s
 rb_str t_js3
 if eq get s_backend s BACKEND_WAYLAND
 rb_str t_j_q_wl
@@ -278,18 +339,7 @@ end
 rb_str t_js14
 rb_u64 get s_wl_clients_cnt s
 rb_str t_js15
-rb_byte uchar 34
-tlen = get s_title_len s
-tbase = mul s SEAT_TITLE_STRIDE
-ti = ulong 0
-while lt ti tlen bound 128
-c = get s_titles add tbase ti
-if and ge c uchar 32 and ne c uchar 34 ne c uchar 92
-rb_byte c
-end
-ti = add ti ulong 1
-end
-rb_byte uchar 34
+rb_json_esc_title s
 if show_token
 rb_str t_js16
 rb_byte uchar 34
@@ -302,7 +352,23 @@ end
 rb_byte uchar 125
 end
 
-note Create a new virtual seat (backend=1 Wayland, backend=2 X11); returns seat slot or MAX_SEATS on error
+fn rb_seats_list_json to void
+rb_reset
+rb_str t_js_open
+first = true
+for s2 ulong 32
+if eq get s_state s2 SEAT_ACTIVE
+if not first
+rb_byte uchar 44
+end
+rb_seat_json s2 false
+first = false
+end
+end
+rb_str t_js_end
+end
+
+note Create a new virtual seat (backend=1 Wayland, backend=2 X11); returns seat slot, 998=full, 999=guard, MAX_SEATS=err
 fn seat_create_op bk ulong w ulong h ulong to ulong
 slot = seat_alloc_slot
 if ge slot MAX_SEATS
@@ -312,7 +378,6 @@ note Validate seat name currently in tmp_val[0..tmp_val_len)
 nm = new uchar 64 0
 nlen = get tmp_val_len 0
 if eq nlen ulong 0
-note Default name "agent-<slot>"
 put nm 0 uchar 97
 put nm 1 uchar 103
 put nm 2 uchar 101
@@ -414,14 +479,14 @@ put s_state slot SEAT_FREE
 ret true
 end
 
-note Verify request authorization token for seat `slot` (checks X-Seat-Token header or JSON "token")
-fn req_auth_seat slot ulong hdr_end ulong body_off ulong to bool
+note Verify request authorization token for seat `slot` (checks case-insensitive X-Seat-Token header or JSON "token")
+fn req_auth_seat slot ulong hdr_end ulong obj_off ulong to bool
+found = false
+if gt hdr_end ulong 0
 found = http_get_header hdr_end t_hdr_tok
-if not found
-found = http_get_header hdr_end t_hdr_tok_l
 end
 if not found
-found = json_get_str body_off t_k_token
+found = json_get_str obj_off t_k_token
 end
 if not found
 put g_auth_denials 0 add get g_auth_denials 0 ulong 1
@@ -457,29 +522,287 @@ end
 ret true
 end
 
-note Find HTTP header/body boundary (\r\n\r\n) in req_buf
-fn find_http_body to ulong
-rlen = get req_len 0
-i = ulong 0
-while lt add i ulong 3 rlen bound 65536
-if eq get req_buf i uchar 13
-if eq get req_buf add i ulong 1 uchar 10
-if eq get req_buf add i ulong 2 uchar 13
-if eq get req_buf add i ulong 3 uchar 10
-ret add i ulong 4
+note Exact HTTP path match: req_buf[off..) == pat followed strictly by ' ' or '?'
+fn req_match_exact off ulong pat view uchar * to bool
+if not req_match off pat
+ret false
 end
+endp = add off len pat
+if ge endp get req_len 0
+ret false
 end
-end
-end
-i = add i ulong 1
-end
-ret rlen
+c = get req_buf endp
+ret or eq c uchar 32 eq c uchar 63
 end
 
-fn handle_mcp_call fd int rid ulong body_off ulong to void
+note Parse button field from JSON object at obj_off (1|2|3 or "left"|"middle"|"right")
+fn parse_button_arg obj_off ulong to ulong
+btn = json_get_u64 obj_off t_k_button ulong 1
+if json_get_str obj_off t_k_button
+if gt get tmp_val_len 0 ulong 0
+c0 = get tmp_val 0
+if eq c0 uchar 114
+btn = ulong 3
+end
+if eq c0 uchar 109
+btn = ulong 2
+end
+if eq c0 uchar 108
+btn = ulong 1
+end
+end
+end
+ret btn
+end
+
+note Copy tmp_val into tmp_cmd and invoke seat_launch_cmd
+fn launch_from_tmp_val slot ulong to long
+clen = get tmp_val_len 0
+if eq clen ulong 0
+ret long -1
+end
+if gt clen ulong 2000
+clen = ulong 2000
+end
+ci = ulong 0
+while lt ci clen bound 2000
+put tmp_cmd ci get tmp_val ci
+ci = add ci ulong 1
+end
+put tmp_cmd_len 0 clen
+ret seat_launch_cmd slot
+end
+
+note Wrap current resp_buf[0..resp_len) as JSON-escaped MCP content[0].text and send HTTP 200
+fn mcp_send_resp_text fd int rid ulong to void
+mlen = get resp_len 0
+if gt mlen ulong 131000
+mlen = ulong 131000
+end
+i = ulong 0
+while lt i mlen bound 131000
+put mcp_text_buf i get resp_buf i
+i = add i ulong 1
+end
+put mcp_text_len 0 mlen
+rb_reset
+rb_str t_mcp_pfx
+rb_u64 rid
+rb_str t_mcp_wrap2
+rb_byte uchar 34
+j = ulong 0
+while lt j mlen bound 131000
+c = get mcp_text_buf j
+if eq c uchar 34
+rb_byte uchar 92
+rb_byte uchar 34
+else
+if eq c uchar 92
+rb_byte uchar 92
+rb_byte uchar 92
+else
+if eq c uchar 10
+rb_byte uchar 92
+rb_byte uchar 110
+else
+if eq c uchar 13
+rb_byte uchar 92
+rb_byte uchar 114
+else
+if ge c uchar 32
+rb_byte c
+end
+end
+end
+end
+end
+j = add j ulong 1
+end
+rb_byte uchar 34
+rb_str t_mcp_wrap3
+http_send_json_raw fd t_h200 get resp_len 0
+end
+
+note kind: 1=400/-32601 unsup, 2=400/-32602 bad, 3=403/-32001 auth, 4=403/-32002 guard, 5=503/-32003 full, 6=500/-32003 spawn
+fn mcp_send_err fd int rid ulong kind ulong to void
+rb_reset
+rb_str t_mcp_pfx
+rb_u64 rid
+rb_str t_mcp_err_mid
+if eq kind ulong 1
+rb_str t_em_m32601
+rb_str t_mcp_err_msg
+rb_str t_em_unsup
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h400 get resp_len 0
+ret
+end
+if eq kind ulong 2
+rb_str t_em_m32602
+rb_str t_mcp_err_msg
+rb_str t_em_bad
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h400 get resp_len 0
+ret
+end
+if eq kind ulong 3
+rb_str t_em_m32001
+rb_str t_mcp_err_msg
+rb_str t_em_auth
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h403 get resp_len 0
+ret
+end
+if eq kind ulong 4
+rb_str t_em_m32002
+rb_str t_mcp_err_msg
+rb_str t_em_guard
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h403 get resp_len 0
+ret
+end
+if eq kind ulong 5
+rb_str t_em_m32003
+rb_str t_mcp_err_msg
+rb_str t_em_full
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h503 get resp_len 0
+ret
+end
+rb_str t_em_m32003
+rb_str t_mcp_err_msg
+rb_str t_em_spawn
+rb_str t_mcp_err_end
+http_send_json_raw fd t_h500 get resp_len 0
+end
+
+fn mcp_do_create fd int rid ulong args_off ulong to void
+bk = BACKEND_WAYLAND
+if json_get_str args_off t_k_backend
+if gt get tmp_val_len 0 ulong 0
+if eq get tmp_val 0 uchar 120
+bk = BACKEND_X11
+end
+end
+end
+w = json_get_u64 args_off t_k_width ulong 1280
+h = json_get_u64 args_off t_k_height ulong 720
+if not json_get_str args_off t_k_name
+put tmp_val_len 0 ulong 0
+end
+slot = seat_create_op bk w h
+if eq slot ulong 999
+mcp_send_err fd rid ulong 4
+ret
+end
+if eq slot ulong 998
+mcp_send_err fd rid ulong 5
+ret
+end
+if ge slot MAX_SEATS
+mcp_send_err fd rid ulong 6
+ret
+end
+rb_reset
+rb_seat_json slot true
+mcp_send_resp_text fd rid
+end
+
+fn mcp_do_seat_tool fd int rid ulong hdr_end ulong args_off ulong tid ulong to void
+sid = json_get_u64 args_off t_k_seat MAX_SEATS
+if not req_auth_seat sid hdr_end args_off
+mcp_send_err fd rid ulong 3
+ret
+end
+note tid: 1=pointer, 2=move, 3=click, 4=type, 5=launch, 6=destroy
+if eq tid ulong 1
+if eq get s_backend sid BACKEND_X11
+okq = x11_query_pointer sid
+end
+rb_reset
+rb_seat_json sid false
+mcp_send_resp_text fd rid
+ret
+end
+if eq tid ulong 2
+mx = json_get_u64 args_off t_k_x ulong 0
+my = json_get_u64 args_off t_k_y ulong 0
+if eq get s_backend sid BACKEND_WAYLAND
+wl_seat_inject_move sid mx my
+else
+okm = x11_seat_move sid mx my
+okq2 = x11_query_pointer sid
+end
+rb_reset
+rb_seat_json sid false
+mcp_send_resp_text fd rid
+ret
+end
+if eq tid ulong 3
+btn = parse_button_arg args_off
+if eq get s_backend sid BACKEND_WAYLAND
+wl_seat_inject_click sid btn
+else
+okc = x11_seat_click sid btn
+end
+rb_reset
+rb_seat_json sid false
+mcp_send_resp_text fd rid
+ret
+end
+if eq tid ulong 4
+if not json_get_str args_off t_k_text
+mcp_send_err fd rid ulong 2
+ret
+end
+if eq get s_backend sid BACKEND_WAYLAND
+wl_seat_inject_text sid
+else
+okt = x11_seat_type sid
+end
+rb_reset
+rb_seat_json sid false
+mcp_send_resp_text fd rid
+ret
+end
+if eq tid ulong 5
+if not json_get_str args_off t_k_cmd
+mcp_send_err fd rid ulong 2
+ret
+end
+pid = launch_from_tmp_val sid
+if lt pid long 0
+mcp_send_err fd rid ulong 6
+ret
+end
+rb_reset
+rb_str t_j_ok
+rb_str t_j_pid
+rb_u64 ulong pid
+rb_byte uchar 125
+mcp_send_resp_text fd rid
+ret
+end
+if eq tid ulong 6
+okd = seat_destroy_op sid
+rb_reset
+rb_str t_j_ok
+rb_byte uchar 125
+mcp_send_resp_text fd rid
+ret
+end
+mcp_send_err fd rid ulong 1
+end
+
+fn handle_mcp_call fd int rid ulong hdr_end ulong body_off ulong to void
 tb = new uchar 64 0
-if not json_get_str body_off t_k_name
-http_send_static_json fd t_h400 t_j_err_bad
+rlen = get req_len 0
+poff = json_find_val body_off t_k_params
+if ge poff rlen
+poff = body_off
+end
+if not json_get_str poff t_k_name
+mcp_send_err fd rid ulong 2
 ret
 end
 tlen = get tmp_val_len 0
@@ -491,88 +814,52 @@ while lt ti tlen bound 64
 put tb ti get tmp_val ti
 ti = add ti ulong 1
 end
+aoff = json_find_val poff t_k_args
+if ge aoff rlen
+aoff = poff
+end
 if slice_eq tb ulong 0 tlen t_tool_list
-rb_reset
-rb_str t_mcp_wrap1
-rb_u64 rid
-rb_str t_mcp_wrap2
-rb_byte uchar 34
-rb_str t_h200
-rb_byte uchar 34
-rb_str t_mcp_wrap3
-http_send_json_raw fd t_h200 get resp_len 0
+rb_seats_list_json
+mcp_send_resp_text fd rid
+ret
+end
+if slice_eq tb ulong 0 tlen t_tool_create
+mcp_do_create fd rid aoff
+ret
+end
+if slice_eq tb ulong 0 tlen t_tool_ptr
+mcp_do_seat_tool fd rid hdr_end aoff ulong 1
 ret
 end
 if slice_eq tb ulong 0 tlen t_tool_move
-sid = json_get_u64 body_off t_k_seat MAX_SEATS
-if not req_auth_seat sid ulong 0 body_off
-rb_reset
-rb_str t_mcp_err1
-rb_u64 rid
-rb_str t_mcp_err2
-http_send_json_raw fd t_h403 get resp_len 0
-ret
-end
-mx = json_get_u64 body_off t_k_x ulong 0
-my = json_get_u64 body_off t_k_y ulong 0
-if eq get s_backend sid BACKEND_WAYLAND
-wl_seat_inject_move sid mx my
-else
-okm = x11_seat_move sid mx my
-end
-rb_reset
-rb_str t_mcp_wrap1
-rb_u64 rid
-rb_str t_mcp_wrap2
-rb_byte uchar 34
-rb_u64 mx
-rb_byte uchar 44
-rb_u64 my
-rb_byte uchar 34
-rb_str t_mcp_wrap3
-http_send_json_raw fd t_h200 get resp_len 0
+mcp_do_seat_tool fd rid hdr_end aoff ulong 2
 ret
 end
 if slice_eq tb ulong 0 tlen t_tool_click
-sid2 = json_get_u64 body_off t_k_seat MAX_SEATS
-if not req_auth_seat sid2 ulong 0 body_off
-rb_reset
-rb_str t_mcp_err1
-rb_u64 rid
-rb_str t_mcp_err2
-http_send_json_raw fd t_h403 get resp_len 0
+mcp_do_seat_tool fd rid hdr_end aoff ulong 3
 ret
 end
-btn = json_get_u64 body_off t_k_button ulong 1
-if eq get s_backend sid2 BACKEND_WAYLAND
-wl_seat_inject_click sid2 btn
-else
-okc = x11_seat_click sid2 btn
-end
-rb_reset
-rb_str t_mcp_wrap1
-rb_u64 rid
-rb_str t_mcp_wrap2
-rb_byte uchar 34
-rb_u64 btn
-rb_byte uchar 34
-rb_str t_mcp_wrap3
-http_send_json_raw fd t_h200 get resp_len 0
+if slice_eq tb ulong 0 tlen t_tool_type
+mcp_do_seat_tool fd rid hdr_end aoff ulong 4
 ret
 end
-rb_reset
-rb_str t_mcp_err1
-rb_u64 rid
-rb_str t_mcp_err2
-http_send_json_raw fd t_h400 get resp_len 0
+if slice_eq tb ulong 0 tlen t_tool_launch
+mcp_do_seat_tool fd rid hdr_end aoff ulong 5
+ret
+end
+if slice_eq tb ulong 0 tlen t_tool_destroy
+mcp_do_seat_tool fd rid hdr_end aoff ulong 6
+ret
+end
+mcp_send_err fd rid ulong 1
 end
 
 note Handle POST /mcp (Model Context Protocol JSON-RPC 2.0 tool server)
-fn handle_mcp fd int body_off ulong to void
+fn handle_mcp fd int hdr_end ulong body_off ulong to void
 mb = new uchar 64 0
 rid = json_get_u64 body_off t_k_id ulong 1
 if not json_get_str body_off t_k_method
-http_send_static_json fd t_h400 t_j_err_bad
+mcp_send_err fd rid ulong 2
 ret
 end
 mlen = get tmp_val_len 0
@@ -585,40 +872,31 @@ put mb mi get tmp_val mi
 mi = add mi ulong 1
 end
 if slice_eq mb ulong 0 mlen t_mcp_init
-http_send_static_json fd t_h200 t_mcp_init_res
+rb_reset
+rb_str t_mcp_pfx
+rb_u64 rid
+rb_str t_mcp_init_body
+http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
 if slice_eq mb ulong 0 mlen t_mcp_tlist
-http_send_static_json fd t_h200 t_mcp_tools_res
+rb_reset
+rb_str t_mcp_pfx
+rb_u64 rid
+rb_str t_mcp_tl_1
+rb_str t_mcp_tl_2
+http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
 if slice_eq mb ulong 0 mlen t_mcp_tcall
-handle_mcp_call fd rid body_off
+handle_mcp_call fd rid hdr_end body_off
 ret
 end
-rb_reset
-rb_str t_mcp_err1
-rb_u64 rid
-rb_str t_mcp_err2
-http_send_json_raw fd t_h400 get resp_len 0
+mcp_send_err fd rid ulong 1
 end
 
-note Handle per-seat action routes /v1/seats/<id>/<action>
-fn handle_seat_action fd int slot ulong act_off ulong hdr_end ulong body_off ulong to void
-if ge slot MAX_SEATS
-http_send_static_json fd t_h404 t_j_err_notf
-ret
-end
-if ne get s_state slot SEAT_ACTIVE
-http_send_static_json fd t_h404 t_j_err_notf
-ret
-end
-if not req_auth_seat slot hdr_end body_off
-http_send_static_json fd t_h403 t_j_err_auth
-ret
-end
-note /pointer
-if req_match act_off t_a_ptr
+fn handle_seat_get_act fd int slot ulong act_off ulong to void
+if req_match_exact act_off t_a_ptr
 if eq get s_backend slot BACKEND_X11
 okq = x11_query_pointer slot
 end
@@ -628,8 +906,29 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /move
-if req_match act_off t_a_move
+if req_match_exact act_off t_a_shot
+w = get s_width slot
+h = get s_height slot
+psz = png_calc_size w h
+if not http_send_png_headers fd psz
+ret
+end
+if eq get s_backend slot BACKEND_WAYLAND
+okp1 = seat_fb_write_png slot fd true
+else
+okp2 = x11_write_png slot fd true
+end
+ret
+end
+if or req_match_exact act_off t_a_move or req_match_exact act_off t_a_click or req_match_exact act_off t_a_type or req_match_exact act_off t_a_key or req_match_exact act_off t_a_launch req_match_exact act_off t_a_destroy
+http_send_static_json fd t_h405 t_j_err_m405
+ret
+end
+http_send_static_json fd t_h404 t_j_err_notf
+end
+
+fn handle_seat_post_act fd int slot ulong act_off ulong body_off ulong to void
+if req_match_exact act_off t_a_move
 mx = json_get_u64 body_off t_k_x ulong 0
 my = json_get_u64 body_off t_k_y ulong 0
 if eq get s_backend slot BACKEND_WAYLAND
@@ -644,21 +943,8 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /click
-if req_match act_off t_a_click
-btn = json_get_u64 body_off t_k_button ulong 1
-if json_get_str body_off t_k_button
-blen = get tmp_val_len 0
-if gt blen ulong 0
-c0 = get tmp_val 0
-if eq c0 uchar 114
-btn = ulong 3
-end
-if eq c0 uchar 109
-btn = ulong 2
-end
-end
-end
+if req_match_exact act_off t_a_click
+btn = parse_button_arg body_off
 if eq get s_backend slot BACKEND_WAYLAND
 wl_seat_inject_click slot btn
 else
@@ -670,8 +956,7 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /type
-if req_match act_off t_a_type
+if req_match_exact act_off t_a_type
 if not json_get_str body_off t_k_text
 http_send_static_json fd t_h400 t_j_err_bad
 ret
@@ -687,15 +972,13 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /key
-if req_match act_off t_a_key
+if req_match_exact act_off t_a_key
 kc = json_get_u64 body_off t_k_keycode ulong 28
 sh = ne json_get_u64 body_off t_k_shift ulong 0 ulong 0
 if eq get s_backend slot BACKEND_WAYLAND
 wl_seat_inject_key slot kc sh
 else
-ok1 = x11_fake_input slot ulong 2 kc ulong 0 ulong 0
-ok2 = x11_fake_input slot ulong 3 kc ulong 0 ulong 0
+okk = x11_seat_key slot kc sh
 end
 rb_reset
 rb_seat_json slot false
@@ -703,38 +986,12 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /screenshot.png
-if req_match act_off t_a_shot
-w = get s_width slot
-h = get s_height slot
-psz = png_calc_size w h
-if not http_send_png_headers fd psz
-ret
-end
-if eq get s_backend slot BACKEND_WAYLAND
-okp1 = seat_fb_write_png slot fd true
-else
-okp2 = x11_write_png slot fd true
-end
-ret
-end
-note /launch
-if req_match act_off t_a_launch
+if req_match_exact act_off t_a_launch
 if not json_get_str body_off t_k_cmd
 http_send_static_json fd t_h400 t_j_err_bad
 ret
 end
-clen = get tmp_val_len 0
-if gt clen ulong 2000
-clen = ulong 2000
-end
-ci = ulong 0
-while lt ci clen bound 2000
-put tmp_cmd ci get tmp_val ci
-ci = add ci ulong 1
-end
-put tmp_cmd_len 0 clen
-pid = seat_launch_cmd slot
+pid = launch_from_tmp_val slot
 if lt pid long 0
 http_send_static_json fd t_h500 t_j_err_spawn
 ret
@@ -747,8 +1004,7 @@ rb_str t_j_close
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
-note /destroy
-if req_match act_off t_a_destroy
+if req_match_exact act_off t_a_destroy
 okd = seat_destroy_op slot
 rb_reset
 rb_str t_j_ok
@@ -756,7 +1012,32 @@ rb_str t_j_close
 http_send_json_raw fd t_h200 get resp_len 0
 ret
 end
+if or req_match_exact act_off t_a_ptr req_match_exact act_off t_a_shot
+http_send_static_json fd t_h405 t_j_err_m405
+ret
+end
 http_send_static_json fd t_h404 t_j_err_notf
+end
+
+note Handle per-seat action routes /v1/seats/<id>/<action> (enforces strict HTTP method & auth)
+fn handle_seat_action fd int is_get bool slot ulong act_off ulong body_off ulong to void
+if ge slot MAX_SEATS
+http_send_static_json fd t_h404 t_j_err_notf
+ret
+end
+if ne get s_state slot SEAT_ACTIVE
+http_send_static_json fd t_h404 t_j_err_notf
+ret
+end
+if not req_auth_seat slot body_off body_off
+http_send_static_json fd t_h403 t_j_err_auth
+ret
+end
+if is_get
+handle_seat_get_act fd slot act_off
+else
+handle_seat_post_act fd slot act_off body_off
+end
 end
 
 fn http_handle_health fd int to void
@@ -774,14 +1055,7 @@ rb_u64 get g_auth_denials 0
 rb_str t_jh3
 rb_u64 get g_guard_blocks 0
 rb_str t_jh4
-rb_byte uchar 34
-ri = ulong 0
-rlen = get g_rt_dir_len 0
-while lt ri rlen bound 256
-rb_byte get g_rt_dir ri
-ri = add ri ulong 1
-end
-rb_byte uchar 34
+rb_json_esc_rtdir
 rb_str t_j_close
 http_send_json_raw fd t_h200 get resp_len 0
 end
@@ -797,8 +1071,7 @@ end
 end
 w = json_get_u64 body_off t_k_width ulong 1280
 h = json_get_u64 body_off t_k_height ulong 720
-hn = json_get_str body_off t_k_name
-if not hn
+if not json_get_str body_off t_k_name
 put tmp_val_len 0 ulong 0
 end
 slot = seat_create_op bk w h
@@ -820,7 +1093,7 @@ rb_str t_nl
 http_send_json_raw fd t_h200 get resp_len 0
 end
 
-fn http_handle_seat_path fd int id_off ulong hdr_end ulong body_off ulong to bool
+fn http_handle_seat_path fd int is_get bool id_off ulong body_off ulong to void
 p = id_off
 rlen = get req_len 0
 sid = ulong 0
@@ -835,48 +1108,43 @@ else
 break
 end
 end
-if has_d
-handle_seat_action fd sid p hdr_end body_off
-ret true
+if not has_d
+http_send_static_json fd t_h404 t_j_err_notf
+ret
 end
-ret false
+if ge p rlen
+http_send_static_json fd t_h404 t_j_err_notf
+ret
+end
+if ne get req_buf p uchar 47
+http_send_static_json fd t_h404 t_j_err_notf
+ret
+end
+handle_seat_action fd is_get sid p body_off
 end
 
 fn http_handle_list fd int to void
-rb_reset
-rb_str t_js_open
-first = true
-for s2 ulong 32
-if eq get s_state s2 SEAT_ACTIVE
-if not first
-rb_byte uchar 44
-end
-rb_seat_json s2 false
-first = false
-end
-end
-rb_str t_js_end
+rb_seats_list_json
 http_send_json_raw fd t_h200 get resp_len 0
 end
 
-fn http_parse_cl hdr_end ulong to ulong
-if not http_get_header hdr_end t_hdr_cl
-if not http_get_header hdr_end t_hdr_cl_l
-ret ulong 0
-end
-end
-n = get tmp_val_len 0
-acc = ulong 0
+note Find HTTP header/body boundary (\r\n\r\n) in req_buf; returns req_len if not yet found
+fn find_http_body to ulong
+rlen = get req_len 0
 i = ulong 0
-while lt i n bound 16
-c = get tmp_val i
-if or lt c uchar 48 gt c uchar 57
-break
+while lt add i ulong 3 rlen bound 65536
+if eq get req_buf i uchar 13
+if eq get req_buf add i ulong 1 uchar 10
+if eq get req_buf add i ulong 2 uchar 13
+if eq get req_buf add i ulong 3 uchar 10
+ret add i ulong 4
 end
-acc = add mul acc ulong 10 sub ulong c ulong 48
+end
+end
+end
 i = add i ulong 1
 end
-ret acc
+ret rlen
 end
 
 fn http_ends_crlf tot ulong to bool
@@ -886,49 +1154,38 @@ end
 if ne get req_buf sub tot ulong 4 uchar 13
 ret false
 end
+if ne get req_buf sub tot ulong 3 uchar 10
+ret false
+end
+if ne get req_buf sub tot ulong 2 uchar 13
+ret false
+end
 ret eq get req_buf sub tot ulong 1 uchar 10
 end
 
-fn http_read_request fd int to ulong
-tot = ulong 0
-tries = ulong 0
-while lt tries ulong 32 bound 32
-wi = waitio fd int 1 long 150000000
-if le wi long 0
+fn http_parse_cl hdr_end ulong to ulong
+if not http_get_header hdr_end t_hdr_cl
+ret ulong 0
+end
+n = get tmp_val_len 0
+acc = ulong 0
+i = ulong 0
+while lt i n bound 16
+c = get tmp_val i
+if or lt c uchar 48 gt c uchar 57
 break
 end
-k = recv fd req_buf tot sub ulong 65500 tot int 0
-if le k long 0
+if gt acc ulong 100000000
 break
 end
-tot = add tot ulong k
-put req_len 0 tot
-boff = find_http_body
-if lt boff tot
-if ge sub tot boff http_parse_cl boff
-break
+acc = add mul acc ulong 10 sub ulong c ulong 48
+i = add i ulong 1
 end
-else
-if eq boff tot
-if http_ends_crlf tot
-if eq http_parse_cl boff ulong 0
-break
-end
-end
-end
-end
-tries = add tries ulong 1
-end
-ret tot
+ret acc
 end
 
-note Parse HTTP request from control socket `fd` and route it
-fn http_handle_client fd int to void
-tot = http_read_request fd
-if eq tot ulong 0
-ret
-end
-put req_len 0 tot
+note Route a complete HTTP request already loaded into req_buf[0..req_len)
+fn http_dispatch_req fd int to void
 body_off = find_http_body
 is_get = req_match ulong 0 t_m_get
 is_post = req_match ulong 0 t_m_post
@@ -943,26 +1200,156 @@ http_send_static_json fd t_h400 t_j_err_bad
 ret
 end
 end
-if and is_get req_match poff t_p_health
+if req_match_exact poff t_p_health
+if is_get
 http_handle_health fd
+else
+http_send_static_json fd t_h405 t_j_err_m405
+end
 ret
 end
-if and is_post req_match poff t_p_mcp
-handle_mcp fd body_off
+if req_match_exact poff t_p_mcp
+if is_post
+handle_mcp fd body_off body_off
+else
+http_send_static_json fd t_h405 t_j_err_m405
+end
 ret
 end
-if and is_post req_match poff t_p_create
+if req_match_exact poff t_p_create
+if is_post
 http_handle_create fd body_off
+else
+http_send_static_json fd t_h405 t_j_err_m405
+end
+ret
+end
+if req_match_exact poff t_p_seats
+if is_get
+http_handle_list fd
+else
+http_send_static_json fd t_h405 t_j_err_m405
+end
 ret
 end
 if req_match poff t_p_seat_pfx
-if http_handle_seat_path fd add poff len t_p_seat_pfx body_off body_off
-ret
-end
-end
-if and is_get req_match poff t_p_seats
-http_handle_list fd
+http_handle_seat_path fd is_get add poff len t_p_seat_pfx body_off
 ret
 end
 http_send_static_json fd t_h404 t_j_err_notf
+end
+
+note Non-blocking HTTP connection pool helpers (multiplexed in pollfds -> zero slowloris head-of-line blocking)
+fn hc_drop h ulong to void
+if eq get hc_active h ulong 0
+ret
+end
+fd = get hc_fd h
+if ge fd int 0
+cl = fclose fd
+end
+put hc_active h ulong 0
+put hc_fd h int -1
+put hc_len h ulong 0
+put hc_start_ns h ulong 0
+end
+
+fn hc_accept ctrl_fd int to void
+cfd = accept ctrl_fd int 526336
+if lt cfd long 0
+ret
+end
+slot = MAX_HTTP_CONNS
+for i ulong 16
+if eq get hc_active i ulong 0
+slot = i
+break
+end
+end
+if ge slot MAX_HTTP_CONNS
+cl = fclose int cfd
+ret
+end
+put hc_active slot ulong 1
+put hc_fd slot int cfd
+put hc_len slot ulong 0
+ns = monons
+if gt ns long 0
+put hc_start_ns slot ulong ns
+else
+put hc_start_ns slot ulong 0
+end
+hc_read slot
+end
+
+fn hc_copy_to_req h ulong tot ulong to void
+base = mul h HTTP_CONN_STRIDE
+i = ulong 0
+while lt i tot bound 8192
+put req_buf i get hc_buf add base i
+i = add i ulong 1
+end
+put req_len 0 tot
+end
+
+fn hc_read h ulong to void
+if eq get hc_active h ulong 0
+ret
+end
+fd = get hc_fd h
+cur = get hc_len h
+if ge cur ulong 8100
+http_send_static_json fd t_h413 t_j_err_413
+hc_drop h
+ret
+end
+base = mul h HTTP_CONN_STRIDE
+k = recv fd hc_buf add base cur sub ulong 8100 cur int 0
+if eq k long -11
+ret
+end
+if le k long 0
+hc_drop h
+ret
+end
+tot = add cur ulong k
+put hc_len h tot
+hc_copy_to_req h tot
+boff = find_http_body
+has_hdr = or lt boff tot and eq boff tot http_ends_crlf tot
+if not has_hdr
+if ge tot ulong 8100
+http_send_static_json fd t_h400 t_j_err_bad
+hc_drop h
+end
+ret
+end
+cl = http_parse_cl boff
+if gt add boff cl ulong 8100
+http_send_static_json fd t_h413 t_j_err_413
+hc_drop h
+ret
+end
+if ge sub tot boff cl
+put req_len 0 add boff cl
+http_dispatch_req fd
+hc_drop h
+end
+end
+
+note Drop slow/stalled HTTP clients older than 2 seconds without blocking other connections
+fn hc_sweep to void
+now = monons
+if le now long 0
+ret
+end
+unow = ulong now
+for h ulong 16
+if ne get hc_active h ulong 0
+st = get hc_start_ns h
+if and gt unow st gt sub unow st ulong 2000000000
+hc_drop h
+end
+end
+end
 end

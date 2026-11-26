@@ -93,12 +93,19 @@ fn wlm_empty_arr to void
 wlm_u32 ulong 0
 end
 
-note Flush assembled Wayland message in tmp_msg[0..mlen) to client fd via MSG_NOSIGNAL sendmsg
+note Flush assembled Wayland message in tmp_msg[0..mlen) to non-blocking client fd (never deadlocks daemon!)
 fn wlm_send fd int to bool
 mlen = wlm_finish
 done = ulong 0
 while lt done mlen bound 8192
 k = sendmsg fd tmp_msg done sub mlen done int 0
+if eq k long -11
+wi = waitio fd int 4 long 5000000
+if le wi long 0
+ret false
+end
+continue
+end
 if le k long 0
 ret false
 end

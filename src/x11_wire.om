@@ -175,6 +175,9 @@ tp_str t_slash
 tp_str t_xauth_pfx
 tp_u64 slot
 plen = get tmp_path_len 0
+if gt plen ulong 126
+ret false
+end
 abase = mul slot SEAT_XAUTH_STRIDE
 a = ulong 0
 while lt a plen bound 128
@@ -192,7 +195,7 @@ cl = fclose int fd
 ret eq w long blen
 end
 
-fn x11_map_ks0 kbase ulong kc ulong ks0 ulong to void
+fn x11_map_ks0 slot ulong kbase ulong kc ulong ks0 ulong to void
 kcb = uchar and kc ulong 255
 if and ge ks0 ulong 32 le ks0 ulong 126
 if eq get s_x_kmap_kc add kbase ks0 uchar 0
@@ -202,6 +205,7 @@ end
 end
 if eq ks0 ulong 0xff0d
 put s_x_kmap_kc add kbase ulong 10 kcb
+put s_x_kmap_kc add kbase ulong 13 kcb
 end
 if eq ks0 ulong 0xff09
 put s_x_kmap_kc add kbase ulong 9 kcb
@@ -213,7 +217,7 @@ if eq ks0 ulong 0xff08
 put s_x_kmap_kc add kbase ulong 8 kcb
 end
 if eq ks0 ulong 0xffe1
-put s_x_kmap_kc add kbase ulong 1 kcb
+put s_x_shift_kc slot kc
 end
 end
 
@@ -235,7 +239,7 @@ kc = add min_kc kc_i
 if ge kspk ulong 1
 off0 = mul mul kc_i kspk ulong 4
 if le add off0 ulong 4 rbytes
-x11_map_ks0 kbase kc xbuf_get_u32_le off0
+x11_map_ks0 slot kbase kc xbuf_get_u32_le off0
 end
 end
 if ge kspk ulong 2
@@ -257,6 +261,7 @@ ret false
 end
 cnt = add sub max_kc min_kc ulong 1
 kbase = mul slot ulong 256
+put s_x_shift_kc slot ulong 0
 for z ulong 256
 put s_x_kmap_kc add kbase z uchar 0
 put s_x_kmap_sh add kbase z uchar 0
@@ -410,25 +415,63 @@ xbuf_u16_le ulong 26 ry
 ret xbuf_send_all fd ulong 36
 end
 
-note Move virtual mouse on X11 seat via XTEST MotionNotify + sync via QueryPointer
+note Move virtual mouse on X11 seat via XTEST MotionNotify (clamped to seat dimensions)
 fn x11_seat_move slot ulong x ulong y ulong to bool
-if not x11_fake_input slot ulong 6 ulong 0 x y
+cx = x
+cy = y
+w = get s_width slot
+h = get s_height slot
+if and gt w ulong 0 ge cx w
+cx = sub w ulong 1
+end
+if and gt h ulong 0 ge cy h
+cy = sub h ulong 1
+end
+if not x11_fake_input slot ulong 6 ulong 0 cx cy
 ret false
 end
-put s_ptr_x slot x
-put s_ptr_y slot y
+put s_ptr_x slot cx
+put s_ptr_y slot cy
 put s_events slot add get s_events slot ulong 1
 ret true
 end
 
 note Click virtual mouse on X11 seat via XTEST ButtonPress + ButtonRelease
 fn x11_seat_click slot ulong btn ulong to bool
-if not x11_fake_input slot ulong 4 btn ulong 0 ulong 0
+b = btn
+if or lt b ulong 1 gt b ulong 3
+b = ulong 1
+end
+if not x11_fake_input slot ulong 4 b ulong 0 ulong 0
 ret false
 end
-if not x11_fake_input slot ulong 5 btn ulong 0 ulong 0
+if not x11_fake_input slot ulong 5 b ulong 0 ulong 0
 ret false
 end
+put s_events slot add get s_events slot ulong 2
+ret true
+end
+
+note Inject a single X11 key press + release with optional Shift_L modifier
+fn x11_seat_key slot ulong kc ulong shifted bool to bool
+sh_kc = get s_x_shift_kc slot
+if and shifted ne sh_kc ulong 0
+if not x11_fake_input slot ulong 2 sh_kc ulong 0 ulong 0
+ret false
+end
+end
+if not x11_fake_input slot ulong 2 kc ulong 0 ulong 0
+ret false
+end
+if not x11_fake_input slot ulong 3 kc ulong 0 ulong 0
+ret false
+end
+if and shifted ne sh_kc ulong 0
+if not x11_fake_input slot ulong 3 sh_kc ulong 0 ulong 0
+ret false
+end
+end
+put s_key_last slot kc
 put s_events slot add get s_events slot ulong 2
 ret true
 end
@@ -465,24 +508,16 @@ end
 note Type text from tmp_val[0..tmp_val_len) into X11 seat using live keymap + XTEST FakeInput
 fn x11_seat_type slot ulong to bool
 kbase = mul slot ulong 256
-sh_kc = ulong get s_x_kmap_kc add kbase ulong 1
 n = get tmp_val_len 0
 i = ulong 0
 while lt i n bound 1024
 ch = ulong get tmp_val i
 kc = ulong get s_x_kmap_kc add kbase ch
-sh = get s_x_kmap_sh add kbase ch
+sh = ne get s_x_kmap_sh add kbase ch uchar 0
 if ne kc ulong 0
-if and ne sh uchar 0 ne sh_kc ulong 0
-ok1 = x11_fake_input slot ulong 2 sh_kc ulong 0 ulong 0
+if not x11_seat_key slot kc sh
+ret false
 end
-ok2 = x11_fake_input slot ulong 2 kc ulong 0 ulong 0
-ok3 = x11_fake_input slot ulong 3 kc ulong 0 ulong 0
-if and ne sh uchar 0 ne sh_kc ulong 0
-ok4 = x11_fake_input slot ulong 3 sh_kc ulong 0 ulong 0
-end
-put s_key_last slot kc
-put s_events slot add get s_events slot ulong 2
 end
 i = add i ulong 1
 end

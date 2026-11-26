@@ -132,7 +132,7 @@ lfd = get s_wl_lfd slot
 if lt lfd int 0
 ret
 end
-cfd = accept lfd int 524288
+cfd = accept lfd int 526336
 if lt cfd long 0
 ret
 end
@@ -178,20 +178,17 @@ wlo_clear cs
 put s_wl_clients_cnt slot add get s_wl_clients_cnt slot ulong 1
 end
 
-note Emit pointer + keyboard enter events if client has bound pointer/keyboard and created a surface
+note Emit pointer + keyboard enter events independently (bit 1=pointer entered, bit 2=keyboard entered)
 fn wl_maybe_enter c ulong to void
-if ne get wc_entered c ulong 0
-ret
-end
 sid = get wc_surf_id c
 if eq sid uint 0
 ret
 end
 fd = get wc_fd c
 seat = get wc_seat c
+ent = get wc_entered c
 pid = get wc_ptr_id c
-kid = get wc_kbd_id c
-if ne pid uint 0
+if and ne pid uint 0 eq and ent ulong 1 ulong 0
 ser = wl_next_serial seat
 wlm_begin ulong pid ulong 0
 wlm_u32 ser
@@ -201,9 +198,11 @@ wlm_u32 shl get s_ptr_y seat ulong 8
 ok1 = wlm_send fd
 wlm_begin ulong pid ulong 5
 ok2 = wlm_send fd
-put wc_entered c ulong 1
+ent = or ent ulong 1
+put wc_entered c ent
 end
-if ne kid uint 0
+kid = get wc_kbd_id c
+if and ne kid uint 0 eq and ent ulong 2 ulong 0
 ser2 = wl_next_serial seat
 wlm_begin ulong kid ulong 1
 wlm_u32 ser2
@@ -218,7 +217,8 @@ wlm_u32 ulong 0
 wlm_u32 ulong 0
 wlm_u32 ulong 0
 ok4 = wlm_send fd
-put wc_entered c ulong 1
+ent = or ent ulong 2
+put wc_entered c ent
 end
 end
 
@@ -339,15 +339,28 @@ end
 
 fn wl_handle_set_title c ulong seat ulong off ulong mlen ulong to void
 if lt mlen ulong 12
+wl_emit_error get wc_fd c ulong 1 ulong 1 t_wl_bad_msg
 ret
 end
 tlen = wlr_u32 c add off ulong 8
-if le tlen ulong 1
+if eq tlen ulong 0
+put s_title_len seat ulong 0
+ret
+end
+if gt add ulong 12 tlen mlen
+wl_emit_error get wc_fd c ulong 1 ulong 1 t_wl_bad_msg
+ret
+end
+if eq tlen ulong 1
+put s_title_len seat ulong 0
 ret
 end
 cp = sub tlen ulong 1
 if gt cp ulong 120
 cp = ulong 120
+end
+if gt add add off ulong 12 cp ulong 4096
+ret
 end
 rbase = add mul c ulong 4096 add off ulong 12
 tbase = mul seat SEAT_TITLE_STRIDE
@@ -470,12 +483,35 @@ wlo_del c uint oid
 end
 ret
 end
+note wl_pointer (7): op 1 = release
+if eq kind WLO_POINTER
+if eq op ulong 1
+wlo_del c uint oid
+if eq get wc_ptr_id c uint oid
+put wc_ptr_id c uint 0
+put wc_entered c and get wc_entered c ulong 2
+end
+end
+ret
+end
+note wl_keyboard (8): op 0 = release
+if eq kind WLO_KEYBOARD
+if eq op ulong 0
+wlo_del c uint oid
+if eq get wc_kbd_id c uint oid
+put wc_kbd_id c uint 0
+put wc_entered c and get wc_entered c ulong 1
+end
+end
+ret
+end
 note wl_surface (9)
 if eq kind WLO_SURFACE
 if eq op ulong 0
 wlo_del c uint oid
 if eq get wc_surf_id c uint oid
 put wc_surf_id c uint 0
+put wc_entered c ulong 0
 end
 ret
 end
@@ -493,8 +529,12 @@ ret
 end
 ret
 end
-note xdg_wm_base (11)
+note xdg_wm_base (11): op 0 = destroy, op 2 = get_xdg_surface
 if eq kind WLO_XDG_WM
+if eq op ulong 0
+wlo_del c uint oid
+ret
+end
 if eq op ulong 2
 if ge mlen ulong 16
 xsid = wlr_u32 c add off ulong 8
@@ -505,8 +545,16 @@ ret
 end
 ret
 end
-note xdg_surface (12)
+note xdg_surface (12): op 0 = destroy, op 1 = get_toplevel
 if eq kind WLO_XDG_SURF
+if eq op ulong 0
+wlo_del c uint oid
+if eq get wc_xdg_surf_id c uint oid
+put wc_xdg_surf_id c uint 0
+put wc_configured c ulong 0
+end
+ret
+end
 if eq op ulong 1
 if ge mlen ulong 12
 xtid = wlr_u32 c add off ulong 8
@@ -517,8 +565,15 @@ ret
 end
 ret
 end
-note xdg_toplevel (13): op 2 = set_title(string)
+note xdg_toplevel (13): op 0 = destroy, op 2 = set_title(string)
 if eq kind WLO_XDG_TOP
+if eq op ulong 0
+wlo_del c uint oid
+if eq get wc_xdg_top_id c uint oid
+put wc_xdg_top_id c uint 0
+end
+ret
+end
 if eq op ulong 2
 wl_handle_set_title c seat off mlen
 ret
@@ -560,6 +615,9 @@ end
 
 note Read available bytes from Wayland client c and dispatch all complete messages
 fn wl_client_read c ulong to void
+if eq get wc_active c ulong 0
+ret
+end
 fd = get wc_fd c
 cur = get wc_rx_len c
 if ge cur ulong 4000
@@ -567,13 +625,17 @@ wl_client_drop c
 ret
 end
 k = recv fd wc_rx_buf add mul c ulong 4096 cur sub ulong 4096 cur int 0
+if eq k long -11
+ret
+end
 if le k long 0
 wl_client_drop c
 ret
 end
 tot = add cur ulong k
 pos = ulong 0
-while le add pos ulong 8 tot bound 256
+note 4096 / 8 = 512 maximum possible Wayland messages in a 4096-byte buffer
+while le add pos ulong 8 tot bound 512
 oid = wlr_u32 c pos
 hdr = wlr_u32 c add pos ulong 4
 mlen = shr hdr ulong 16
@@ -623,9 +685,45 @@ wlm_u32 shl cy ulong 8
 ok1 = wlm_send fd
 wlm_begin ulong pid ulong 5
 ok2 = wlm_send fd
+if or not ok1 not ok2
+wl_client_drop c
 end
 end
 end
+end
+end
+end
+
+fn wl_client_send_click c ulong seat ulong tnow ulong lbtn ulong to void
+pid = get wc_ptr_id c
+if eq pid uint 0
+ret
+end
+fd = get wc_fd c
+wlm_begin ulong pid ulong 3
+wlm_u32 wl_next_serial seat
+wlm_u32 tnow
+wlm_u32 lbtn
+wlm_u32 ulong 1
+ok = wlm_send fd
+if ok
+wlm_begin ulong pid ulong 5
+ok = wlm_send fd
+end
+if ok
+wlm_begin ulong pid ulong 3
+wlm_u32 wl_next_serial seat
+wlm_u32 add tnow ulong 1
+wlm_u32 lbtn
+wlm_u32 ulong 0
+ok = wlm_send fd
+end
+if ok
+wlm_begin ulong pid ulong 5
+ok = wlm_send fd
+end
+if not ok
+wl_client_drop c
 end
 end
 
@@ -644,37 +742,105 @@ tnow = wl_now_ms
 for c ulong 32
 if ne get wc_active c ulong 0
 if eq get wc_seat c seat
-pid = get wc_ptr_id c
-if ne pid uint 0
-fd = get wc_fd c
-ser1 = wl_next_serial seat
-wlm_begin ulong pid ulong 3
-wlm_u32 ser1
-wlm_u32 tnow
-wlm_u32 lbtn
-wlm_u32 ulong 1
-ok1 = wlm_send fd
-wlm_begin ulong pid ulong 5
-ok2 = wlm_send fd
-ser2 = wl_next_serial seat
-wlm_begin ulong pid ulong 3
-wlm_u32 ser2
-wlm_u32 add tnow ulong 1
-wlm_u32 lbtn
-wlm_u32 ulong 0
-ok3 = wlm_send fd
-wlm_begin ulong pid ulong 5
-ok4 = wlm_send fd
-end
+wl_client_send_click c seat tnow lbtn
 end
 end
 end
 end
 
-note Map ASCII byte to Linux evdev keycode (for Wayland wl_keyboard.key)
+note Return true if ASCII byte requires Shift on US-QWERTY keyboard
+fn ascii_needs_shift ch uchar to bool
+c = ulong ch
+if and ge c ulong 65 le c ulong 90
+ret true
+end
+if or eq c ulong 33 or eq c ulong 34 or eq c ulong 35 or eq c ulong 36 eq c ulong 37
+ret true
+end
+if or eq c ulong 38 or eq c ulong 40 or eq c ulong 41 or eq c ulong 42 eq c ulong 43
+ret true
+end
+if or eq c ulong 58 or eq c ulong 60 or eq c ulong 62 or eq c ulong 63 eq c ulong 64
+ret true
+end
+if or eq c ulong 94 or eq c ulong 95 or eq c ulong 123 or eq c ulong 124 or eq c ulong 125 eq c ulong 126
+ret true
+end
+ret false
+end
+
+note Map US-QWERTY punctuation/symbols to Linux evdev scancodes (0 if not punctuation)
+fn ascii_sym_evdev c ulong to ulong
+if or eq c ulong 96 eq c ulong 126
+ret ulong 41
+end
+if eq c ulong 33
+ret ulong 2
+end
+if eq c ulong 64
+ret ulong 3
+end
+if eq c ulong 35
+ret ulong 4
+end
+if eq c ulong 36
+ret ulong 5
+end
+if eq c ulong 37
+ret ulong 6
+end
+if eq c ulong 94
+ret ulong 7
+end
+if eq c ulong 38
+ret ulong 8
+end
+if eq c ulong 42
+ret ulong 9
+end
+if eq c ulong 40
+ret ulong 10
+end
+if eq c ulong 41
+ret ulong 11
+end
+if or eq c ulong 45 eq c ulong 95
+ret ulong 12
+end
+if or eq c ulong 61 eq c ulong 43
+ret ulong 13
+end
+if or eq c ulong 91 eq c ulong 123
+ret ulong 26
+end
+if or eq c ulong 93 eq c ulong 125
+ret ulong 27
+end
+if or eq c ulong 92 eq c ulong 124
+ret ulong 43
+end
+if or eq c ulong 59 eq c ulong 58
+ret ulong 39
+end
+if or eq c ulong 39 eq c ulong 34
+ret ulong 40
+end
+if or eq c ulong 44 eq c ulong 60
+ret ulong 51
+end
+if or eq c ulong 46 eq c ulong 62
+ret ulong 52
+end
+if or eq c ulong 47 eq c ulong 63
+ret ulong 53
+end
+ret ulong 0
+end
+
+note Map ASCII byte to Linux evdev keycode (for Wayland wl_keyboard.key); 0 if unmapped
 fn ascii_to_evdev ch uchar to ulong
 c = ulong ch
-if eq c ulong 10
+if or eq c ulong 10 eq c ulong 13
 ret ulong 28
 end
 if eq c ulong 9
@@ -695,23 +861,9 @@ end
 if eq c ulong 48
 ret ulong 11
 end
-if eq c ulong 45
-ret ulong 12
-end
-if eq c ulong 61
-ret ulong 13
-end
-if eq c ulong 47
-ret ulong 53
-end
-if eq c ulong 46
-ret ulong 52
-end
-if eq c ulong 44
-ret ulong 51
-end
-if eq c ulong 59
-ret ulong 39
+sym = ascii_sym_evdev c
+if ne sym ulong 0
+ret sym
 end
 note Lowercase/uppercase a..z -> standard QWERTY evdev scancode
 lc = c
@@ -796,7 +948,53 @@ end
 if eq lc ulong 109
 ret ulong 50
 end
-ret ulong 57
+ret ulong 0
+end
+
+fn wl_client_send_key c ulong seat ulong tnow ulong keycode ulong shifted bool to void
+kid = get wc_kbd_id c
+if eq kid uint 0
+ret
+end
+fd = get wc_fd c
+ok = true
+if shifted
+wlm_begin ulong kid ulong 4
+wlm_u32 wl_next_serial seat
+wlm_u32 ulong 1
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+ok = wlm_send fd
+end
+if ok
+wlm_begin ulong kid ulong 3
+wlm_u32 wl_next_serial seat
+wlm_u32 tnow
+wlm_u32 keycode
+wlm_u32 ulong 1
+ok = wlm_send fd
+end
+if ok
+wlm_begin ulong kid ulong 3
+wlm_u32 wl_next_serial seat
+wlm_u32 add tnow ulong 1
+wlm_u32 keycode
+wlm_u32 ulong 0
+ok = wlm_send fd
+end
+if and ok shifted
+wlm_begin ulong kid ulong 4
+wlm_u32 wl_next_serial seat
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+wlm_u32 ulong 0
+ok = wlm_send fd
+end
+if not ok
+wl_client_drop c
+end
 end
 
 note Inject a single key press + release ONLY into clients bound to `seat`
@@ -807,44 +1005,7 @@ tnow = wl_now_ms
 for c ulong 32
 if ne get wc_active c ulong 0
 if eq get wc_seat c seat
-kid = get wc_kbd_id c
-if ne kid uint 0
-fd = get wc_fd c
-if shifted
-serm1 = wl_next_serial seat
-wlm_begin ulong kid ulong 4
-wlm_u32 serm1
-wlm_u32 ulong 1
-wlm_u32 ulong 0
-wlm_u32 ulong 0
-wlm_u32 ulong 0
-okm1 = wlm_send fd
-end
-ser1 = wl_next_serial seat
-wlm_begin ulong kid ulong 3
-wlm_u32 ser1
-wlm_u32 tnow
-wlm_u32 keycode
-wlm_u32 ulong 1
-ok1 = wlm_send fd
-ser2 = wl_next_serial seat
-wlm_begin ulong kid ulong 3
-wlm_u32 ser2
-wlm_u32 add tnow ulong 1
-wlm_u32 keycode
-wlm_u32 ulong 0
-ok2 = wlm_send fd
-if shifted
-serm2 = wl_next_serial seat
-wlm_begin ulong kid ulong 4
-wlm_u32 serm2
-wlm_u32 ulong 0
-wlm_u32 ulong 0
-wlm_u32 ulong 0
-wlm_u32 ulong 0
-okm2 = wlm_send fd
-end
-end
+wl_client_send_key c seat tnow keycode shifted
 end
 end
 end
@@ -857,8 +1018,10 @@ i = ulong 0
 while lt i n bound 1024
 ch = get tmp_val i
 kc = ascii_to_evdev ch
-sh = and ge ch uchar 65 le ch uchar 90
+if ne kc ulong 0
+sh = ascii_needs_shift ch
 wl_seat_inject_key seat kc sh
+end
 i = add i ulong 1
 end
 end

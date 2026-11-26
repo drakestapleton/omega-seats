@@ -15,6 +15,9 @@ text tg_nm_ok "agent-alpha"
 text tg_nm_bad1 "wayland-0"
 text tg_nm_bad2 "wayland-1"
 text tg_nm_bad3 "../escape"
+text tg_nm_bad4 "evil\",\"pwned\":true"
+text tg_nm_bad5 "."
+text tg_nm_bad6 ":0"
 text tg_t1 "png_crc32_ieee_vector"
 text tg_t2 "png_adler32_rfc1950_vector"
 text tg_t3 "png_streaming_file_size_and_emit"
@@ -24,6 +27,21 @@ text tg_t6 "wayland_wire_framing_and_obj_table"
 text tg_t7 "aienux_slab_wx_bounds_and_cap_rotation"
 text tg_t8 "aienux_spsc_ring_isolation_and_backpressure"
 text tg_t9 "aienux_uitree_hit_test_and_sensitive_redaction"
+text tg_t10 "json_depth_aware_and_string_escape_safe"
+text tg_t11 "http_header_ci_and_line_boundary_anchored"
+text tg_t12 "wayland_full_ascii_punctuation_and_shift"
+text tg_t13 "guardrail_json_inject_dot_and_rtdir_bounds"
+text tg_json_mcp "{\"id\":42,\"params\":{\"name\":\"seat_create\",\"arguments\":{\"name\":\"alpha\",\"text\":\"\\\"token\\\":\\\"evil\\\"\",\"token\":\"real1234\"}}}"
+text tg_jk_params "params"
+text tg_jk_args "arguments"
+text tg_jk_name "name"
+text tg_jk_tok "token"
+text tg_jv_sc "seat_create"
+text tg_jv_al "alpha"
+text tg_jv_rt "real1234"
+text tg_hdr_sample "GET /v1/seats/0/pointer HTTP/1.1\nEvil-X-Seat-Token: bad\nX-SEAT-TOKEN:   goodtok  \n\n"
+text tg_hdr_key "x-seat-token"
+text tg_hdr_exp "goodtok"
 text tg_sum_ok "GATE_CORE PASS\n"
 text tg_sum_no "GATE_CORE FAIL\n"
 
@@ -329,6 +347,114 @@ note Non-sensitive button allows readback
 ret eq uit_dispatch ulong 0 ulong 77 n_btn UIT_ACT_READ UIT_OK
 end
 
+fn tmp_val_eq pat view uchar * to bool
+n = get tmp_val_len 0
+if ne n len pat
+ret false
+end
+i = ulong 0
+while lt i n bound 64
+if ne get tmp_val i get pat i
+ret false
+end
+i = add i ulong 1
+end
+ret true
+end
+
+note Test 10: Depth-aware, string-escape-aware JSON parser (params.name vs arguments.name + spoofed string)
+fn test_json_depth_escape to bool
+n = len tg_json_mcp
+i = ulong 0
+while lt i n bound 256
+put req_buf i get tg_json_mcp i
+i = add i ulong 1
+end
+put req_len 0 n
+poff = json_find_val ulong 0 tg_jk_params
+if ge poff n
+ret false
+end
+if not json_get_str poff tg_jk_name
+ret false
+end
+if not tmp_val_eq tg_jv_sc
+ret false
+end
+aoff = json_find_val poff tg_jk_args
+if ge aoff n
+ret false
+end
+if not json_get_str aoff tg_jk_name
+ret false
+end
+if not tmp_val_eq tg_jv_al
+ret false
+end
+if not json_get_str aoff tg_jk_tok
+ret false
+end
+ret tmp_val_eq tg_jv_rt
+end
+
+note Test 11: Case-insensitive, line-anchored HTTP header parser resists prefix spoofing
+fn test_http_hdr_ci to bool
+n = len tg_hdr_sample
+i = ulong 0
+while lt i n bound 256
+put req_buf i get tg_hdr_sample i
+i = add i ulong 1
+end
+put req_len 0 n
+if not http_get_header n tg_hdr_key
+ret false
+end
+ret tmp_val_eq tg_hdr_exp
+end
+
+note Test 12: Wayland full US-QWERTY ASCII punctuation + Shift mapping
+fn test_wl_ascii_punct to bool
+if or ne ascii_to_evdev uchar 58 ulong 39 not ascii_needs_shift uchar 58
+ret false
+end
+if or ne ascii_to_evdev uchar 47 ulong 53 ascii_needs_shift uchar 47
+ret false
+end
+if or ne ascii_to_evdev uchar 63 ulong 53 not ascii_needs_shift uchar 63
+ret false
+end
+if or ne ascii_to_evdev uchar 33 ulong 2 not ascii_needs_shift uchar 33
+ret false
+end
+if or ne ascii_to_evdev uchar 64 ulong 3 not ascii_needs_shift uchar 64
+ret false
+end
+if or ne ascii_to_evdev uchar 95 ulong 12 not ascii_needs_shift uchar 95
+ret false
+end
+note Unmapped control byte must return 0 (never silently turn into SPACE 57!)
+ret eq ascii_to_evdev uchar 1 ulong 0
+end
+
+note Test 13: JSON injection name, dot, :0, and >90-byte runtime-dir refused cleanly
+fn test_guard_extra to bool
+seats_init
+if guard_name_safe tg_nm_bad4 len tg_nm_bad4
+ret false
+end
+if guard_name_safe tg_nm_bad5 len tg_nm_bad5
+ret false
+end
+if guard_name_safe tg_nm_bad6 len tg_nm_bad6
+ret false
+end
+bigrt = new uchar 120 97
+if seats_set_rtdir bigrt ulong 115
+ret false
+end
+ret true
+end
+
 fn main to int
 put gt_pass 0 ulong 0
 put gt_fail 0 ulong 0
@@ -341,6 +467,10 @@ gt_rep tg_t6 test_wayland_wire
 gt_rep tg_t7 test_aienux_slab
 gt_rep tg_t8 test_aienux_ring
 gt_rep tg_t9 test_aienux_uitree
+gt_rep tg_t10 test_json_depth_escape
+gt_rep tg_t11 test_http_hdr_ci
+gt_rep tg_t12 test_wl_ascii_punct
+gt_rep tg_t13 test_guard_extra
 if eq get gt_fail 0 ulong 0
 w1 = write int 1 tg_sum_ok ulong 0 len tg_sum_ok
 ret int 0

@@ -26,6 +26,13 @@ k = long 0
 while lt done n bound 64
 if is_sock
 k = sendmsg fd tmp_png_hdr add off done sub n done int 0
+if eq k long -11
+wi = waitio fd int 4 long 2000000000
+if le wi long 0
+ret false
+end
+continue
+end
 else
 k = write fd tmp_png_hdr add off done sub n done
 end
@@ -43,6 +50,13 @@ k = long 0
 while lt done n bound 65536
 if is_sock
 k = sendmsg fd tmp_png_chunk add off done sub n done int 0
+if eq k long -11
+wi = waitio fd int 4 long 2000000000
+if le wi long 0
+ret false
+end
+continue
+end
 else
 k = write fd tmp_png_chunk add off done sub n done
 end

@@ -67,11 +67,18 @@ end
 ret true
 end
 
-note Safe MSG_NOSIGNAL send to socket via sendmsg (never raises SIGPIPE)
+note Safe MSG_NOSIGNAL send to socket via sendmsg (handles non-blocking EAGAIN via POLLOUT)
 fn sock_send_all fd int buf view uchar * off ulong n ulong to bool
 done = ulong 0
 while lt done n bound 262144
 k = sendmsg fd buf add off done sub n done int 0
+if eq k long -11
+wi = waitio fd int 4 long 2000000000
+if le wi long 0
+ret false
+end
+continue
+end
 if le k long 0
 ret false
 end
@@ -215,7 +222,7 @@ end
 fn rb_json_esc buf view uchar * off ulong n ulong to void
 rb_byte uchar 34
 i = ulong 0
-while lt i n bound 4096
+while lt i n bound 131072
 c = get buf add off i
 if eq c uchar 34
 rb_byte uchar 92
@@ -229,8 +236,18 @@ if eq c uchar 10
 rb_byte uchar 92
 rb_byte uchar 110
 else
+if eq c uchar 13
+rb_byte uchar 92
+rb_byte uchar 114
+else
+if eq c uchar 9
+rb_byte uchar 92
+rb_byte uchar 116
+else
 if ge c uchar 32
 rb_byte c
+end
+end
 end
 end
 end
@@ -329,7 +346,7 @@ end
 
 fn skip_req_ws pos ulong rlen ulong to ulong
 p = pos
-while lt p rlen bound 64
+while lt p rlen bound 65536
 if is_ws get req_buf p
 p = add p ulong 1
 else
@@ -351,31 +368,70 @@ end
 ret true
 end
 
-note Lightweight JSON field search in req_buf[body_off .. req_len)
-note Finds "key": followed by whitespace and returns offset of value, or req_len if missing
-fn json_find_val body_off ulong key view uchar * to ulong
-rlen = get req_len 0
-klen = len key
-if gt add klen ulong 3 rlen
+note Scan past a JSON string starting at opening quote req_buf[qpos]=='"' ; returns offset of closing '"' or rlen
+fn json_scan_str_end qpos ulong rlen ulong to ulong
+p = add qpos ulong 1
+while lt p rlen bound 65536
+c = get req_buf p
+if eq c uchar 34
+ret p
+end
+if eq c uchar 92
+p = add p ulong 2
+else
+p = add p ulong 1
+end
+end
 ret rlen
 end
-lim = sub sub rlen klen ulong 2
-i = body_off
-while lt i lim bound 65536
-if eq get req_buf i uchar 34
-qend = add add i ulong 1 klen
-if eq get req_buf qend uchar 34
-if req_key_match add i ulong 1 key
+
+note Depth-aware, string-escape-aware JSON object field lookup in req_buf[obj_off .. req_len)
+note Only matches keys at depth 1 of the JSON object starting at obj_off (ignores keys inside strings or nested objects)
+fn json_find_val obj_off ulong key view uchar * to ulong
+rlen = get req_len 0
+klen = len key
+i = skip_req_ws obj_off rlen
+if ge i rlen
+ret rlen
+end
+if ne get req_buf i uchar 123
+ret rlen
+end
+i = add i ulong 1
+depth = ulong 1
+while lt i rlen bound 65536
+c = get req_buf i
+if eq c uchar 34
+qend = json_scan_str_end i rlen
+if ge qend rlen
+ret rlen
+end
+if eq depth ulong 1
 p = skip_req_ws add qend ulong 1 rlen
 if lt p rlen
 if eq get req_buf p uchar 58
+if eq sub sub qend i ulong 1 klen
+if req_key_match add i ulong 1 key
 ret skip_req_ws add p ulong 1 rlen
 end
 end
 end
 end
 end
+i = add qend ulong 1
+else
+if or eq c uchar 123 eq c uchar 91
+depth = add depth ulong 1
+else
+if or eq c uchar 125 eq c uchar 93
+depth = sub depth ulong 1
+if eq depth ulong 0
+ret rlen
+end
+end
+end
 i = add i ulong 1
+end
 end
 ret rlen
 end
@@ -395,6 +451,9 @@ acc = ulong 0
 while lt p rlen bound 24
 ch = get req_buf p
 if or lt ch uchar 48 gt ch uchar 57
+break
+end
+if gt acc ulong 1844674407370955161
 break
 end
 acc = add mul acc ulong 10 sub ulong ch ulong 48
@@ -431,10 +490,14 @@ ec = get req_buf p
 if eq ec uchar 110
 put tmp_val k uchar 10
 else
+if eq ec uchar 114
+put tmp_val k uchar 13
+else
 if eq ec uchar 116
 put tmp_val k uchar 9
 else
 put tmp_val k ec
+end
 end
 end
 else
@@ -447,23 +510,54 @@ put tmp_val_len 0 k
 ret false
 end
 
-note Extract HTTP header value (case-sensitive prefix e.g. "X-Seat-Token: ") into tmp_val
-fn http_get_header hdr_end ulong prefix view uchar * to bool
-put tmp_val_len 0 ulong 0
-plen = len prefix
-i = ulong 0
-while lt add i plen hdr_end bound 8192
-ok = true
+fn ascii_lower c uchar to uchar
+if and ge c uchar 65 le c uchar 90
+ret add c uchar 32
+end
+ret c
+end
+
+fn req_hdr_name_match pos ulong name view uchar * to bool
+nlen = len name
 j = ulong 0
-while lt j plen bound 64
-if ne get req_buf add i j get prefix j
-ok = false
-break
+while lt j nlen bound 64
+if ne ascii_lower get req_buf add pos j ascii_lower get name j
+ret false
 end
 j = add j ulong 1
 end
-if ok
-p = add i plen
+ret true
+end
+
+note RFC 9110 case-insensitive, line-anchored HTTP header lookup (name without colon, e.g. "x-seat-token")
+fn http_get_header hdr_end ulong name view uchar * to bool
+put tmp_val_len 0 ulong 0
+nlen = len name
+if eq nlen ulong 0
+ret false
+end
+note Start after first \n (request line) so URL path can never spoof a header
+i = ulong 0
+while lt i hdr_end bound 8192
+if eq get req_buf i uchar 10
+i = add i ulong 1
+break
+end
+i = add i ulong 1
+end
+while lt add i nlen hdr_end bound 8192
+if req_hdr_name_match i name
+cpos = add i nlen
+if eq get req_buf cpos uchar 58
+p = add cpos ulong 1
+while lt p hdr_end bound 64
+ws = get req_buf p
+if or eq ws uchar 32 eq ws uchar 9
+p = add p ulong 1
+else
+break
+end
+end
 k = ulong 0
 while lt p hdr_end bound 256
 c = get req_buf p
@@ -474,10 +568,25 @@ put tmp_val k c
 k = add k ulong 1
 p = add p ulong 1
 end
+while gt k ulong 0 bound 256
+lc = get tmp_val sub k ulong 1
+if or eq lc uchar 32 eq lc uchar 9
+k = sub k ulong 1
+else
+break
+end
+end
 put tmp_val_len 0 k
 ret true
 end
+end
+while lt i hdr_end bound 8192
+if eq get req_buf i uchar 10
 i = add i ulong 1
+break
+end
+i = add i ulong 1
+end
 end
 ret false
 end
