@@ -188,4 +188,4 @@ omega-seats/
 └── evidence/                   # Verbatim Spark + macOS verification receipts & SHA-256 sums
 ```
 
-Licensed under Apache-2.0 (`LICENSE`).
+Licensed under the [MIT License](LICENSE).
