@@ -6,7 +6,7 @@ Run 2, 8, or 32 computer-use agents simultaneously driving real native applicati
 
 > **New to Omega (`.om`)?** Read the [**60-Second Omega Rosetta Card**](docs/OMEGA-IN-60-SECONDS.md) — if you read C, Rust, or Python, you will be reading `src/` fluently in one minute.
 >
-> **Connected Repository:** Built and pinned against [`omega-mv`](https://interplane.io/drakestapleton/omega-mv) (`PIN`: commit `745c1e4e7775cee456181af754523151d10d2642`, `seed/out/omc` SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`). Zero telemetry, zero analytics, zero phone-home, strictly loopback-only (`127.0.0.1`) control plane.
+> **Connected Repository:** Built and pinned against [`omega-mv`](https://github.com/drakestapleton/omega-mv) (`PIN`: commit `745c1e4e7775cee456181af754523151d10d2642`, `seed/out/omc` SHA-256 `85b84c6de85083e4d9d2368015c1ddcab3d863aada922be0e63d774dddf23134`). Zero telemetry, zero analytics, zero phone-home, strictly loopback-only (`127.0.0.1`) control plane.
 
 ---
 
